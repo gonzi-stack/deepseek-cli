@@ -351,23 +351,33 @@ export async function runApp(argv = []) {
 
         // 2. Pedir confirmación interactiva si aplica
         if (permCheck.decision === 'ask' && !cfg.autoApproveTools && rl) {
-          const ans = await askQuestion(
-            rl,
-            `    ${C.amber}¿Permitir ${name}? [s] sí / [a] permitir siempre / [n] no: ${C.reset}`
-          );
+          const isEs = getLanguage() === 'es';
+          const qText = isEs
+            ? `    ${C.amber}¿Permitir ${name}? [s] sí / [a] siempre esta tool / [t] SÍ A TODO / [n] no: ${C.reset}`
+            : `    ${C.amber}Allow ${name}? [y] yes / [a] always allow this tool / [t] YES TO ALL / [n] no: ${C.reset}`;
+          const ans = await askQuestion(rl, qText);
           const norm = ans.trim().toLowerCase();
-          if (norm === 'a' || norm === 'siempre' || norm === 'always') {
+          if (norm === 't' || norm === 'todo' || norm === 'all' || norm === 'si a todo' || norm === 'sí a todo' || norm === 'yes to all') {
+            cfg.permissions.mode = 'bypassPermissions';
+            saveConfig(cfg);
+            refreshSystemPrompt();
+            printSuccess(
+              isEs
+                ? 'Modo SÍ A TODO activado (bypassPermissions). Usa /permissions default para volver a preguntar.'
+                : 'YES TO ALL enabled (bypassPermissions). Use /permissions default to ask again.'
+            );
+          } else if (norm === 'a' || norm === 'siempre' || norm === 'always') {
             const added = addAllowRule(cfg.permissions, name, parsedArgs);
             cfg.permissions = added.perms;
             saveConfig(cfg);
-            printInfo(`Regla añadida: "${added.rule}"`);
+            printInfo(isEs ? `Regla añadida: "${added.rule}"` : `Rule added: "${added.rule}"`);
           } else if (!/^s|si|sí|y|yes$/.test(norm)) {
             state.messages.push({
               role: 'tool',
               tool_call_id: tc.id,
               content: `Acción cancelada por el usuario.`,
             });
-            printToolCard(name, 'cancelado por el usuario', 'err');
+            printToolCard(name, isEs ? 'cancelado por el usuario' : 'cancelled by user', 'err');
             continue;
           }
         }
@@ -449,9 +459,16 @@ export async function runApp(argv = []) {
         userText,
         assistantText: lastAssistantContent,
       }).then((title) => {
-        if (title && state.sessionId === capturedSessionId && !state.sessionTitle) {
+        if (!title) return;
+        if (state.sessionId === capturedSessionId && !state.sessionTitle) {
           state.sessionTitle = title;
           persistSession();
+        } else {
+          const saved = loadSession(capturedSessionId);
+          if (saved && !saved.title) {
+            saved.title = title;
+            saveSession(saved);
+          }
         }
       });
     }
@@ -640,7 +657,10 @@ export async function runApp(argv = []) {
   const openLoadedSession = (loaded) => {
     state.sessionId = loaded.id;
     state.sessionTitle = loaded.title || null;
-    state.messages = loaded.messages || [{ role: 'system', content: buildSystemPrompt(cwd, cfg.permissions.mode) }];
+    if (loaded.cwd && fs.existsSync(loaded.cwd)) {
+      cwd = path.resolve(loaded.cwd);
+    }
+    state.messages = loaded.messages || [{ role: 'system', content: buildSystemPrompt(cwd, cfg.permissions.mode, cfg.disabledSkills) }];
     state.totalPromptTokens = loaded.stats?.totalPromptTokens || 0;
     state.totalCacheHitTokens = loaded.stats?.totalCacheHitTokens || 0;
     state.totalCompletionTokens = loaded.stats?.totalCompletionTokens || 0;
@@ -657,6 +677,7 @@ export async function runApp(argv = []) {
       contextWindow: info.contextWindow,
       tokenSaverMode: cfg.tokenSaver.enabled ? cfg.tokenSaver.mode : 'off',
       autoCompact: cfg.compaction.auto,
+      cwd,
     });
     const label = loaded.title ? `${loaded.title} (${loaded.id})` : loaded.id;
     printSuccess(t('loadedSessionOk', label));

@@ -80,9 +80,10 @@ export function box(title, lines, borderColor = C.blue) {
   console.log(`${borderColor}╰${'─'.repeat(w)}╯${C.reset}`);
 }
 
-export function printBanner({ model, contextUsed, contextWindow, tokenSaverMode, autoCompact }) {
+export function printBanner({ model, contextUsed, contextWindow, tokenSaverMode, autoCompact, cwd }) {
   const ratio = contextWindow ? contextUsed / contextWindow : 0;
   const pct = Math.round(ratio * 100);
+  const wsName = cwd ? cwd : '';
   const logo = [
     `${C.blue}  ██████╗ ███████╗███████╗██████╗ ███████╗███████╗███████╗██╗  ██╗${C.reset}`,
     `${C.indigo}  ██╔══██╗██╔════╝██╔════╝██╔══██╗██╔════╝██╔════╝██╔════╝██║ ██╔╝${C.reset}`,
@@ -95,11 +96,15 @@ export function printBanner({ model, contextUsed, contextWindow, tokenSaverMode,
   for (const l of logo) console.log(l);
   console.log('');
 
-  box(t('statusBoxTitle'), [
+  const lines = [
     `${C.slate}${t('modelLabel').padEnd(11)}${C.reset} ${C.emerald}◆ ${model}${C.reset}  ${C.muted}│${C.reset}  ${C.cyan}Saver: ${tokenSaverMode.toUpperCase()}${C.reset}  ${C.muted}│${C.reset}  ${C.emerald}Auto-Compact: ${autoCompact ? 'ON' : 'OFF'}${C.reset}`,
     `${C.slate}${t('contextLabel').padEnd(11)}${C.reset} ${renderBar(ratio, 20)} ${C.white}${pct}%${C.reset} ${C.muted}(${formatTokens(contextUsed)} / ${formatTokens(contextWindow)})${C.reset}`,
     `${C.slate}${t('commandsLabel').padEnd(11)}${C.reset} ${C.white}/goal${C.reset}  ${C.white}/model${C.reset}  ${C.white}/language${C.reset}  ${C.white}/sessions${C.reset}  ${C.white}/undo${C.reset}  ${C.white}/compact${C.reset}  ${C.white}/help${C.reset}`,
-  ]);
+  ];
+  if (wsName) {
+    lines.splice(1, 0, `${C.slate}Workspace:${C.reset}  ${C.white}${wsName}${C.reset}`);
+  }
+  box(t('statusBoxTitle'), lines);
   console.log('');
 }
 

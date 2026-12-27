@@ -77,13 +77,32 @@ NO intentes modificar archivos ni ejecutar comandos destructivos.
 
 function buildEnvBlock(cwd, permissionMode) {
   const dateStr = new Date().toISOString().slice(0, 10);
-  const shell = process.platform === 'win32' ? 'PowerShell/CMD' : (process.env.SHELL || 'sh');
+  const isWin = process.platform === 'win32';
+  const shell = isWin ? 'cmd.exe (NO PowerShell)' : (process.env.SHELL || 'sh');
+  const shellGuide = isWin
+    ? [
+        `shell_commands (cmd.exe en Windows):`,
+        `- Encadenar: usa && (si depende del éxito) o & (independiente). NO uses ";" ni cmdlets de PowerShell (Select-Object, Get-ChildItem, Test-Path).`,
+        `- Directorios: dir /b "<ruta>" · if exist "<ruta>" (...) · cd /d "<ruta>"`,
+        `- Archivos: type "<archivo>" · del "<archivo>" · rmdir /s /q "<dir>"`,
+        `- Mover entre rutas/OneDrive: robocopy "<origen>" "<destino>" /E /MOVE /NFL /NDL /NJH /NJS`,
+        `- Versiones: node --version & npm --version`,
+        `- Buscar texto: findstr /s /i "texto" * (o mejor usa la herramienta search_text).`,
+      ].join('\n')
+    : [
+        `shell_commands (${shell}):`,
+        `- Encadenar: usa && (si depende del éxito) o ; (independiente).`,
+        `- Archivos/dirs: ls -la · cp -r · mv · rm -rf · mkdir -p · cat`,
+        `- Versiones: node --version && npm --version`,
+      ].join('\n');
+
   return `<env>
 cwd: ${cwd}
 os: ${os.platform()} ${os.release()} (${os.arch()})
 shell: ${shell}
 date: ${dateStr}
 permission_mode: ${permissionMode}
+${shellGuide}
 </env>`;
 }
 
