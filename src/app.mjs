@@ -242,10 +242,13 @@ export async function runApp(argv = []) {
       }
 
       // Aplicar Ahorrador Mayoritario de Tokens sobre copia para el request
+      // (registra el ahorro incremental para no contar doble el mismo mensaje podado)
       const optimized = optimizeMessagesForRequest(state.messages, cfg.tokenSaver);
-      if (optimized.tokensSaved > 0) {
-        state.totalSavedTokens += optimized.tokensSaved;
+      const prevSaved = state._lastRequestSavedTokens || 0;
+      if (optimized.tokensSaved > prevSaved) {
+        state.totalSavedTokens += optimized.tokensSaved - prevSaved;
       }
+      state._lastRequestSavedTokens = optimized.tokensSaved;
 
       const spinner = createMascotSpinner(t('thinkingLabel', cfg.model));
       spinner.start();

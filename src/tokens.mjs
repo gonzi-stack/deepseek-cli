@@ -40,23 +40,26 @@ export function getSaverLimits(mode = 'balanced', customMaxChars = 6000) {
     case 'aggressive':
       return {
         enabled: true,
-        maxToolOutputChars: Math.min(customMaxChars, 2800),
-        keepRecentToolMessages: 2,
+        maxToolOutputChars: Math.min(customMaxChars, 4000),
+        keepRecentTurns: 5,
+        minTokensToPrune: 24000,
         deduplicateReads: true,
       };
     case 'off':
       return {
         enabled: false,
         maxToolOutputChars: 30000,
-        keepRecentToolMessages: 999,
+        keepRecentTurns: 999,
+        minTokensToPrune: Infinity,
         deduplicateReads: false,
       };
     case 'balanced':
     default:
       return {
         enabled: true,
-        maxToolOutputChars: customMaxChars,
-        keepRecentToolMessages: 4,
+        maxToolOutputChars: Math.max(customMaxChars, 8000),
+        keepRecentTurns: 10,
+        minTokensToPrune: 60000,
         deduplicateReads: true,
       };
   }
@@ -94,15 +97,26 @@ export function optimizeMessagesForRequest(messages, tokenSaverCfg = {}) {
   let prunedCount = 0;
   let dedupCount = 0;
 
-  // Índices de mensajes role === 'tool'
-  const toolIndices = [];
+  // Contamos por TURNOS de assistant con tool_calls (no por mensaje individual),
+  // para nunca podar llamadas paralelas que el modelo acaba de hacer.
+  const assistantToolTurnIndices = [];
   for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === 'tool') toolIndices.push(i);
+    const m = messages[i];
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+      assistantToolTurnIndices.push(i);
+    }
   }
-  const pruneCutoff = Math.max(0, toolIndices.length - limits.keepRecentToolMessages);
-  const oldToolSet = new Set(toolIndices.slice(0, pruneCutoff));
 
-  // Mapa para deduplicar lecturas de archivo idénticas
+  const totalEstimatedTokens = estimateMessagesTokens(messages);
+  const shouldPruneOld =
+    totalEstimatedTokens >= limits.minTokensToPrune &&
+    assistantToolTurnIndices.length > limits.keepRecentTurns;
+
+  const protectedStartIdx = shouldPruneOld
+    ? assistantToolTurnIndices[assistantToolTurnIndices.length - limits.keepRecentTurns]
+    : 0;
+
+  // Mapa para deduplicar lecturas de archivo idénticas (solo si la más reciente NO se poda)
   const seenFileReads = new Map();
   const callArgsById = new Map();
   for (const m of messages) {
@@ -115,13 +129,15 @@ export function optimizeMessagesForRequest(messages, tokenSaverCfg = {}) {
     }
   }
 
-  // Recorremos desde el final para conservar la lectura más reciente de cada archivo
+  // Recorremos desde el final para conservar siempre la lectura más reciente completa
   const cloned = messages.map((m) => ({ ...m }));
   for (let i = cloned.length - 1; i >= 0; i--) {
     const m = cloned[i];
     if (m.role !== 'tool' || typeof m.content !== 'string') continue;
 
-    // 1. Deduplicar read_file repetidos
+    const isOld = shouldPruneOld && i < protectedStartIdx;
+
+    // 1. Deduplicar read_file repetidos (nunca borra la lectura más reciente)
     if (limits.deduplicateReads && m.tool_call_id && callArgsById.has(m.tool_call_id)) {
       const key = callArgsById.get(m.tool_call_id);
       if (seenFileReads.has(key) && m.content.length > 400) {
@@ -131,11 +147,13 @@ export function optimizeMessagesForRequest(messages, tokenSaverCfg = {}) {
         dedupCount++;
         continue;
       }
-      seenFileReads.set(key, true);
+      if (!isOld) {
+        seenFileReads.set(key, true);
+      }
     }
 
-    // 2. Podar salidas de herramientas muy antiguas
-    if (oldToolSet.has(i) && m.content.length > 360) {
+    // 2. Podar salidas de herramientas SOLO de turnos antiguos
+    if (isOld && m.content.length > 360) {
       const firstLine = m.content.split('\n').find((l) => l.trim().length > 0) || '';
       const summary = firstLine.slice(0, 140);
       const replacement = `[Token Saver · resultado antiguo podado] ${summary} ... (${m.content.length} chars)`;
