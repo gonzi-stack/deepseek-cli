@@ -152,8 +152,11 @@ export async function runApp(argv = []) {
     messages: [{ role: 'system', content: buildSystemPrompt(cwd, cfg.permissions.mode, cfg.disabledSkills) }],
     totalPromptTokens: 0,
     totalCacheHitTokens: 0,
+    totalCacheMissTokens: 0,
     totalCompletionTokens: 0,
     totalSavedTokens: 0,
+    lastRequestTokensSaved: 0,
+    compactionSavedTokens: 0,
     compactionsCount: 0,
     subagentsCount: 0,
     totalCostUsd: 0,
@@ -183,8 +186,11 @@ export async function runApp(argv = []) {
       stats: {
         totalPromptTokens: state.totalPromptTokens,
         totalCacheHitTokens: state.totalCacheHitTokens,
+        totalCacheMissTokens: state.totalCacheMissTokens,
         totalCompletionTokens: state.totalCompletionTokens,
         totalSavedTokens: state.totalSavedTokens,
+        lastRequestTokensSaved: state.lastRequestTokensSaved,
+        compactionSavedTokens: state.compactionSavedTokens,
         compactionsCount: state.compactionsCount,
         totalCostUsd: state.totalCostUsd,
       },
@@ -210,7 +216,7 @@ export async function runApp(argv = []) {
         return false;
       }
       state.messages = res.messages;
-      state.totalSavedTokens += res.savedTokens || 0;
+      state.compactionSavedTokens += res.savedTokens || 0;
       state.compactionsCount += 1;
       printSuccess(
         `Conversación compactada (${res.summarizedCount} msgs resumidos): ` +
@@ -242,13 +248,11 @@ export async function runApp(argv = []) {
       }
 
       // Aplicar Ahorrador Mayoritario de Tokens sobre copia para el request
-      // (registra el ahorro incremental para no contar doble el mismo mensaje podado)
       const optimized = optimizeMessagesForRequest(state.messages, cfg.tokenSaver);
-      const prevSaved = state._lastRequestSavedTokens || 0;
-      if (optimized.tokensSaved > prevSaved) {
-        state.totalSavedTokens += optimized.tokensSaved - prevSaved;
+      state.lastRequestTokensSaved = optimized.tokensSaved || 0;
+      if (optimized.tokensSaved > 0) {
+        state.totalSavedTokens += optimized.tokensSaved;
       }
-      state._lastRequestSavedTokens = optimized.tokensSaved;
 
       const spinner = createMascotSpinner(t('thinkingLabel', cfg.model));
       spinner.start();
@@ -303,8 +307,12 @@ export async function runApp(argv = []) {
       }
 
       if (response.usage) {
-        state.totalPromptTokens += response.usage.prompt_tokens || 0;
-        state.totalCacheHitTokens += response.usage.prompt_cache_hit_tokens || 0;
+        const pTok = response.usage.prompt_tokens || 0;
+        const hitTok = response.usage.prompt_cache_hit_tokens || 0;
+        const missTok = Math.max(0, response.usage.prompt_cache_miss_tokens ?? (pTok - hitTok));
+        state.totalPromptTokens += pTok;
+        state.totalCacheHitTokens += hitTok;
+        state.totalCacheMissTokens += missTok;
         state.totalCompletionTokens += response.usage.completion_tokens || 0;
         state.totalCostUsd += estimateCostUsd(cfg.model, response.usage);
       }
@@ -1373,17 +1381,27 @@ export async function runApp(argv = []) {
         const info = getModelInfo(cfg.model);
         const ctxUsed = estimateMessagesTokens(state.messages);
         const threshold = getCompactionThreshold(cfg.compaction, info.contextWindow);
-        box('Estadísticas de Sesión y Ahorro', [
-          `${C.slate}Sesión:${C.reset}          ${state.sessionId}`,
-          `${C.slate}Modelo:${C.reset}          ${C.cyan}${cfg.model}${C.reset} (solo DeepSeek)`,
-          `${C.slate}Permisos:${C.reset}        ${cfg.permissions.mode} (${cfg.permissions.allow.length} reglas allow)`,
-          `${C.slate}Contexto actual:${C.reset} ${formatTokens(ctxUsed)} / ${formatTokens(info.contextWindow)} (auto-compact en ${formatTokens(threshold)})`,
-          `${C.slate}Tokens ahorrados:${C.reset}${C.emerald}${formatTokens(state.totalSavedTokens)}${C.reset} (${state.compactionsCount} compactaciones, ${state.subagentsCount} subagentes)`,
-          `${C.slate}Prompt Cache Hit:${C.reset}${getCacheHitRate()}% (${formatTokens(state.totalCacheHitTokens)} hit / ${formatTokens(state.totalPromptTokens)} total)`,
-          `${C.slate}Tokens salida:${C.reset}   ${formatTokens(state.totalCompletionTokens)}`,
-          `${C.slate}Checkpoints:${C.reset}     ${checkpoints.count()} (/undo)`,
-          `${C.slate}Costo estimado:${C.reset}  $${state.totalCostUsd.toFixed(5)} USD`,
-        ]);
+        const missTotal = state.totalCacheMissTokens || Math.max(0, state.totalPromptTokens - state.totalCacheHitTokens);
+        const lines = [
+          `${C.slate}${t('statsSession').padEnd(32)}${C.reset} ${state.sessionId}`,
+          `${C.slate}${t('statsModel').padEnd(32)}${C.reset} ${C.cyan}${cfg.model}${C.reset}`,
+          `${C.slate}${t('statsPermissions').padEnd(32)}${C.reset} ${cfg.permissions.mode} (${cfg.permissions.allow.length} allow)`,
+          `${C.slate}${t('statsContext').padEnd(32)}${C.reset} ${formatTokens(ctxUsed)} / ${formatTokens(info.contextWindow)} (auto-compact: ${formatTokens(threshold)})`,
+          `${C.slate}${t('statsAvoidedCum').padEnd(32)}${C.reset} ${C.emerald}${formatTokens(state.totalSavedTokens)}${C.reset} (saver: ${cfg.tokenSaver.enabled ? cfg.tokenSaver.mode : 'off'})`,
+          `${C.slate}${t('statsLastReqSaved').padEnd(32)}${C.reset} ${C.cyan}${formatTokens(state.lastRequestTokensSaved)}${C.reset}`,
+        ];
+        if (state.compactionsCount > 0 || state.compactionSavedTokens > 0) {
+          lines.push(
+            `${C.slate}${t('statsCompactionSaved').padEnd(32)}${C.reset} ${C.emerald}${formatTokens(state.compactionSavedTokens)}${C.reset} (${state.compactionsCount})`
+          );
+        }
+        lines.push(
+          `${C.slate}${t('statsCacheHit').padEnd(32)}${C.reset} ${getCacheHitRate()}% ${t('statsCacheDetail', formatTokens(state.totalCacheHitTokens), formatTokens(missTotal), formatTokens(state.totalPromptTokens))}`,
+          `${C.slate}${t('statsOutput').padEnd(32)}${C.reset} ${formatTokens(state.totalCompletionTokens)}`,
+          `${C.slate}${t('statsCheckpoints').padEnd(32)}${C.reset} ${checkpoints.count()} (/undo)`,
+          `${C.slate}${t('statsCost').padEnd(32)}${C.reset} $${state.totalCostUsd.toFixed(5)} USD`
+        );
+        box(t('statsTitle'), lines);
         continue;
       }
 

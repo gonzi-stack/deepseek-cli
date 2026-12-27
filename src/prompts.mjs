@@ -31,6 +31,7 @@ const STATIC_DOING_TASKS = `<doing_tasks>
 - Al recibir una tarea: entendé el objetivo, inspeccioná los archivos necesarios, aplicá el cambio mínimo correcto y verificá con comandos reales (checks, tests o ejecución) antes de afirmar que está listo.
 - Verificá que exista todo archivo que el usuario mencione antes de asumirlo. Prefiere arreglar la causa raíz en lugar de ocultar errores con parches.
 - No narres cada paso ni resumas cada salida de herramienta; al cerrar, informá de forma sucinta el resultado, los archivos tocados, qué verificación corrió y (si aplica) un único siguiente paso real.
+- Si necesitás levantar un servidor o probar un puerto que ya está ocupado por un PID activo del usuario, primero desconectá/terminá ese PID, probá el servicio y al finalizar SIEMPRE cortá/cerrá los procesos en segundo plano que hayas iniciado (no dejes servidores colgados).
 - Cuando te equivoques o te critiquen: asumí el error sin disculpas excesivas ni sumisión, corregí la causa y mantené criterio técnico objetivo (no valides suposiciones erróneas para agradar).
 </doing_tasks>`;
 
@@ -88,12 +89,14 @@ function buildEnvBlock(cwd, permissionMode) {
         `- Mover entre rutas/OneDrive: robocopy "<origen>" "<destino>" /E /MOVE /NFL /NDL /NJH /NJS`,
         `- Versiones: node --version & npm --version`,
         `- Buscar texto: findstr /s /i "texto" * (o mejor usa la herramienta search_text).`,
+        `- Puertos/PIDs: netstat -ano | findstr :3000 · taskkill /PID <pid> /F (termina siempre los servidores de prueba al finalizar).`,
       ].join('\n')
     : [
         `shell_commands (${shell}):`,
         `- Encadenar: usa && (si depende del éxito) o ; (independiente).`,
         `- Archivos/dirs: ls -la · cp -r · mv · rm -rf · mkdir -p · cat`,
         `- Versiones: node --version && npm --version`,
+        `- Puertos/PIDs: lsof -ti :3000 | xargs kill -9 (termina siempre los servidores de prueba al finalizar).`,
       ].join('\n');
 
   return `<env>

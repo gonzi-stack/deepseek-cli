@@ -8,7 +8,7 @@ import { estimateMessageTokens, estimateMessagesTokens } from './tokens.mjs';
  * - auto: true -> compacta automáticamente en preflight al superar (contextWindow - buffer)
  * - buffer: "20%" o número de tokens -> margen libre reservado antes del límite
  * - keepTokens: 15000 -> volumen aproximado de historial reciente que se conserva literal
- * - background: true -> prepara un resumen en segundo plano al cruzar 65% de contexto
+ * - background: true -> utilidad opcional (shouldPrepareBackground) para preparar resumen al 72% del umbral (~57.6% con buffer de 20%)
  * - overflow recovery -> si la API devuelve error de contexto largo, fuerza compactación y reintenta
  */
 

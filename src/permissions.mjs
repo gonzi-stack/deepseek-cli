@@ -33,16 +33,83 @@ export const DEFAULT_PERMISSIONS = {
   ],
 };
 
-function matchesRule(rule, toolName, args) {
+function normalizeShellSegment(segment) {
+  return String(segment || '')
+    .replace(/["'`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function isDangerousRmRoot(segment) {
+  const tokens = normalizeShellSegment(segment).split(' ').filter(Boolean);
+  if (tokens.length === 0 || tokens[0] !== 'rm') return false;
+  let hasRecursive = false;
+  let hasForce = false;
+  const targets = [];
+  for (let i = 1; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === '--recursive') { hasRecursive = true; continue; }
+    if (tok === '--force') { hasForce = true; continue; }
+    if (tok.startsWith('-') && !tok.startsWith('--')) {
+      if (tok.includes('r')) hasRecursive = true;
+      if (tok.includes('f')) hasForce = true;
+      continue;
+    }
+    targets.push(tok);
+  }
+  return hasRecursive && hasForce && targets.some((t) => t === '/' || t === '/*');
+}
+
+function matchesDenyCommandRule(rulePattern, rawCommand) {
+  const normRule = normalizeShellSegment(rulePattern);
+  if (!normRule) return false;
+  const segments = String(rawCommand || '').split(/&&|\|\||[;|]/);
+  for (const seg of segments) {
+    const normSeg = normalizeShellSegment(seg);
+    if (!normSeg) continue;
+    if (normRule === 'rm -rf /' && isDangerousRmRoot(seg)) return true;
+    if (normSeg.includes(normRule)) return true;
+  }
+  return false;
+}
+
+function matchesRule(rule, toolName, args, isDeny = false) {
   if (!rule || typeof rule !== 'string') return false;
   const trimmed = rule.trim();
   if (trimmed === toolName) return true;
   if (trimmed.startsWith(`${toolName}:`)) {
-    const pattern = trimmed.slice(toolName.length + 1).trim().toLowerCase();
+    const pattern = trimmed.slice(toolName.length + 1).trim();
+    if (!pattern) return false;
+    if (toolName === 'run_command' && args?.command) {
+      if (isDeny) {
+        return matchesDenyCommandRule(pattern, args.command);
+      }
+      const normCmd = String(args.command).trim().replace(/\s+/g, ' ').toLowerCase();
+      const normPattern = pattern.replace(/\s+/g, ' ').toLowerCase();
+      // Si la regla es un comando inline completo (> 2 palabras o flag inline), exigir match exacto
+      if (isInlineEvalCommand(normPattern)) {
+        return normCmd === normPattern;
+      }
+      return normCmd.includes(normPattern);
+    }
     const haystack = String(args?.command || args?.path || args?.url || args?.query || '').toLowerCase();
-    return pattern.length > 0 && haystack.includes(pattern);
+    return haystack.includes(pattern.toLowerCase());
   }
   return false;
+}
+
+const INLINE_EVAL_PATTERNS = [
+  /^node\s+(-e|--eval)\b/i,
+  /^python3?\s+-c\b/i,
+  /^(bash|sh)\s+-c\b/i,
+  /^(powershell|pwsh)(\.exe)?\s+(-c|-command)\b/i,
+  /^cmd(\.exe)?\s+\/c\b/i,
+];
+
+function isInlineEvalCommand(command) {
+  const norm = String(command || '').trim().replace(/\s+/g, ' ');
+  return INLINE_EVAL_PATTERNS.some((re) => re.test(norm));
 }
 
 /**
@@ -56,7 +123,7 @@ export function evaluatePermission(toolName, args, perms = DEFAULT_PERMISSIONS) 
 
   // 1. Reglas deny explícitas siempre ganan
   for (const rule of denyList) {
-    if (matchesRule(rule, toolName, args)) {
+    if (matchesRule(rule, toolName, args, true)) {
       return { decision: 'deny', reason: `Bloqueado por regla de seguridad: "${rule}"` };
     }
   }
@@ -98,10 +165,14 @@ export function addAllowRule(perms, toolName, args) {
     allow: Array.isArray(perms.allow) ? [...perms.allow] : [],
     deny: Array.isArray(perms.deny) ? [...perms.deny] : [],
   };
-  const rule =
-    toolName === 'run_command' && args?.command
-      ? `run_command:${String(args.command).trim().split(/\s+/).slice(0, 2).join(' ')}`
-      : toolName;
+  let rule = toolName;
+  if (toolName === 'run_command' && args?.command) {
+    const cleanCmd = String(args.command).trim().replace(/\s+/g, ' ');
+    // Para comandos de evaluación inline, guardar el comando EXACTO (nunca un prefijo genérico de 2 palabras)
+    rule = isInlineEvalCommand(cleanCmd)
+      ? `run_command:${cleanCmd}`
+      : `run_command:${cleanCmd.split(/\s+/).slice(0, 2).join(' ')}`;
+  }
   if (!next.allow.includes(rule)) {
     next.allow.push(rule);
   }

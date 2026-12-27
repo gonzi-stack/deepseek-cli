@@ -3,7 +3,7 @@ import path from 'node:path';
 
 /**
  * Stack de checkpoints ligeros para /undo (estilo Claude Code).
- * Guarda el contenido anterior de cada archivo antes de write_file o edit_file.
+ * Guarda el contenido anterior como Buffer para preservar archivos binarios sin corromperlos.
  */
 export class CheckpointManager {
   constructor(maxEntries = 30) {
@@ -17,7 +17,7 @@ export class CheckpointManager {
     let previousContent = null;
     if (existed) {
       try {
-        previousContent = fs.readFileSync(abs, 'utf8');
+        previousContent = fs.readFileSync(abs);
       } catch {
         return;
       }
@@ -40,7 +40,7 @@ export class CheckpointManager {
     try {
       if (entry.existed) {
         fs.mkdirSync(path.dirname(entry.path), { recursive: true });
-        fs.writeFileSync(entry.path, entry.previousContent ?? '', 'utf8');
+        fs.writeFileSync(entry.path, entry.previousContent ?? Buffer.alloc(0));
         return { ok: true, path: entry.path, action: 'restaurado', toolName: entry.toolName };
       } else {
         if (fs.existsSync(entry.path)) {
