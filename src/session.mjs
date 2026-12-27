@@ -110,7 +110,15 @@ export function exportSessionToMarkdown({
   const visible = (messages || []).filter((m) => m.role !== 'system');
   for (const m of visible) {
     if (m.role === 'user') {
-      const content = typeof m.content === 'string' ? m.content.trim() : '';
+      let content = '';
+      if (typeof m.content === 'string') {
+        content = m.content.trim();
+      } else if (Array.isArray(m.content)) {
+        const texts = m.content.filter((p) => p?.type === 'text' && p.text).map((p) => p.text.trim());
+        const imgCount = m.content.filter((p) => p?.type === 'image_url').length;
+        if (imgCount > 0) texts.push(`_[${imgCount} imagen${imgCount > 1 ? 'es' : ''} adjunta${imgCount > 1 ? 's' : ''}]_`);
+        content = texts.join('\n\n');
+      }
       if (m._isCompactionSummary || content.startsWith('<conversation_compaction_summary>')) {
         const clean = content.replace(/<\/?conversation_compaction_summary>/g, '').trim();
         lines.push('### Compaction Summary', '', clean, '', '---', '');

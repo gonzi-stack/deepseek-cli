@@ -18,7 +18,14 @@ export function estimateTokens(text) {
 export function estimateMessageTokens(msg) {
   if (!msg) return 0;
   let total = 4; // overhead por mensaje
-  if (msg.content) total += estimateTokens(msg.content);
+  if (typeof msg.content === 'string') {
+    total += estimateTokens(msg.content);
+  } else if (Array.isArray(msg.content)) {
+    for (const part of msg.content) {
+      if (part?.type === 'text' && part.text) total += estimateTokens(part.text);
+      else if (part?.type === 'image_url') total += 800; // estimación plana por imagen
+    }
+  }
   if (msg.reasoning_content) total += estimateTokens(msg.reasoning_content);
   if (Array.isArray(msg.tool_calls)) {
     for (const tc of msg.tool_calls) {

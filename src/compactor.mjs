@@ -84,7 +84,15 @@ function serializeHistoryForSummary(messages) {
   const lines = [];
   for (const m of messages) {
     const role = m.role.toUpperCase();
-    let content = typeof m.content === 'string' ? m.content : '';
+    let content = '';
+    if (typeof m.content === 'string') {
+      content = m.content;
+    } else if (Array.isArray(m.content)) {
+      content = m.content
+        .map((p) => (p?.type === 'text' ? p.text : p?.type === 'image_url' ? '[imagen adjunta]' : ''))
+        .filter(Boolean)
+        .join(' ');
+    }
     if (content.length > 1600) {
       content = content.slice(0, 1200) + `\n... [${content.length - 1500} chars omitidos] ...\n` + content.slice(-300);
     }

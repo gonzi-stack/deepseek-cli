@@ -3,24 +3,64 @@ import { execSync } from 'node:child_process';
 import { dibujarMini, animarMini } from './gatito.mjs';
 import { t } from './i18n.mjs';
 
-function readClipboardText() {
+function readClipboardPayload() {
   try {
     if (process.platform === 'win32') {
-      return execSync(
-        'powershell -NoProfile -NonInteractive -Command "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw"',
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000 }
+      const psScript = [
+        'Add-Type -AssemblyName System.Windows.Forms,System.Drawing',
+        'if ([System.Windows.Forms.Clipboard]::ContainsImage()) {',
+        '  $img = [System.Windows.Forms.Clipboard]::GetImage()',
+        '  $ms = New-Object System.IO.MemoryStream',
+        '  $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)',
+        '  $bytes = $ms.ToArray()',
+        '  $ms.Dispose(); $img.Dispose()',
+        '  if ($bytes.Length -le 5242880) {',
+        '    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+        '    Write-Output ("IMG_PNG:" + [Convert]::ToBase64String($bytes))',
+        '  } else {',
+        '    Write-Output "IMG_TOO_LARGE"',
+        '  }',
+        '} elseif ([System.Windows.Forms.Clipboard]::ContainsText()) {',
+        '  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+        '  Write-Output ("TXT:" + [System.Windows.Forms.Clipboard]::GetText())',
+        '}',
+      ].join('; ');
+      const raw = execSync(
+        `powershell -NoProfile -NonInteractive -STA -Command "${psScript.replace(/"/g, '\\"')}"`,
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 6000, maxBuffer: 12 * 1024 * 1024 }
       ).replace(/\r\n/g, '\n');
+
+      if (raw.startsWith('IMG_PNG:')) {
+        const b64 = raw.slice('IMG_PNG:'.length).trim();
+        if (b64) {
+          const approxBytes = Math.floor((b64.length * 3) / 4);
+          return {
+            kind: 'image',
+            dataUrl: `data:image/png;base64,${b64}`,
+            sizeKb: Math.max(1, Math.round(approxBytes / 1024)),
+          };
+        }
+      }
+      if (raw.startsWith('IMG_TOO_LARGE')) {
+        return { kind: 'error', message: 'Image exceeds 5 MB limit.' };
+      }
+      if (raw.startsWith('TXT:')) {
+        return { kind: 'text', text: raw.slice(4) };
+      }
+      return { kind: 'empty' };
     }
     if (process.platform === 'darwin') {
-      return execSync('pbpaste', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
+      const txt = execSync('pbpaste', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
+      return txt ? { kind: 'text', text: txt } : { kind: 'empty' };
     }
-    return execSync('xclip -o -selection clipboard', {
+    const txt = execSync('xclip -o -selection clipboard', {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 3000,
     });
+    return txt ? { kind: 'text', text: txt } : { kind: 'empty' };
   } catch {
-    return '';
+    return { kind: 'empty' };
   }
 }
 
@@ -190,7 +230,15 @@ export function printConversationHistory(messages, model = 'deepseek-flash') {
 
   for (const m of visible) {
     if (m.role === 'user') {
-      const content = typeof m.content === 'string' ? m.content : '';
+      let content = '';
+      if (typeof m.content === 'string') {
+        content = m.content;
+      } else if (Array.isArray(m.content)) {
+        const texts = m.content.filter((p) => p?.type === 'text' && p.text).map((p) => p.text);
+        const imgCount = m.content.filter((p) => p?.type === 'image_url').length;
+        if (imgCount > 0) texts.push(`[${imgCount} image${imgCount > 1 ? 's' : ''} attached]`);
+        content = texts.join(' ');
+      }
       if (m._isCompactionSummary || content.startsWith('<conversation_compaction_summary>')) {
         console.log(`\n${C.amber}◆ Resumen de compactación previa${C.reset}`);
         const clean = content
@@ -473,6 +521,8 @@ export async function readPromptWithSlashPalette({
     let histIdx = history.length;
     let savedDraft = '';
     let settled = false;
+    const pendingImages = [];
+    let pasteNotice = '';
 
     const MAX_VISIBLE = 8;
 
@@ -540,6 +590,15 @@ export async function readPromptWithSlashPalette({
       }
 
       const matches = showMenu ? getMatches() : [];
+      let extraLines = 0;
+      if (pendingImages.length > 0) {
+        const kbTotal = pendingImages.reduce((acc, img) => acc + (img.sizeKb || 0), 0);
+        out += `\n  ${C.emerald}[${pendingImages.length} image${pendingImages.length > 1 ? 's' : ''} attached · ${kbTotal} KB · Backspace on empty to remove]${C.reset}`;
+        extraLines += 1;
+      } else if (pasteNotice) {
+        out += `\n  ${C.amber}${pasteNotice}${C.reset}`;
+        extraLines += 1;
+      }
       if (matches.length > 0) {
         if (selectedIdx >= matches.length) selectedIdx = 0;
         if (selectedIdx < 0) selectedIdx = matches.length - 1;
@@ -577,7 +636,7 @@ export async function readPromptWithSlashPalette({
       }
 
       // Posicionar cursor exactamente en (curRow, curCol)
-      const totalBottomRow = endRow + drawnMenuLines;
+      const totalBottomRow = endRow + extraLines + drawnMenuLines;
       const moveUp = totalBottomRow - curRow;
       if (moveUp > 0) out += `\x1b[${moveUp}A`;
       out += '\r';
@@ -657,6 +716,19 @@ export async function readPromptWithSlashPalette({
         if (matches.length > 0) {
           const chosen = matches[selectedIdx]?.name || buffer;
           finish(chosen);
+        } else if (pendingImages.length > 0) {
+          settled = true;
+          const wrapW = getWrapWidth();
+          const label = `[${pendingImages.length} image${pendingImages.length > 1 ? 's' : ''}] ${buffer}`.trim();
+          const lines = buildWrappedLines(label, wrapW);
+          let out = clearPromptBlock();
+          for (let i = 0; i < lines.length; i++) {
+            out += i === 0 ? `${prefixText}${lines[i]}` : `\n${lines[i]}`;
+          }
+          out += '\n';
+          process.stdout.write(out);
+          cleanup();
+          resolve({ __promptWithImages: true, text: buffer, images: [...pendingImages] });
         } else if (buffer.trim().length > 0) {
           finish(buffer);
         }
@@ -777,6 +849,9 @@ export async function readPromptWithSlashPalette({
           selectedIdx = 0;
           paletteDismissed = false;
           renderFrame();
+        } else if (name === 'backspace' && buffer.length === 0 && pendingImages.length > 0) {
+          pendingImages.pop();
+          renderFrame();
         } else if (name === 'delete' && cursorPos < buffer.length) {
           buffer = buffer.slice(0, cursorPos) + buffer.slice(cursorPos + 1);
           selectedIdx = 0;
@@ -864,8 +939,17 @@ export async function readPromptWithSlashPalette({
         if (ch === '\x04') { handleAction('ctrl-d'); i += 1; continue; }
         if (ch === '\x01' || ch === '\x05') { handleAction('select-all'); i += 1; continue; }
         if (ch === '\x16') {
-          const pasted = readClipboardText();
-          if (pasted) insertText(pasted.replace(/\s+$/, ''));
+          pasteNotice = '';
+          const payload = readClipboardPayload();
+          if (payload.kind === 'image') {
+            pendingImages.push({ dataUrl: payload.dataUrl, sizeKb: payload.sizeKb });
+            renderFrame();
+          } else if (payload.kind === 'text' && payload.text) {
+            insertText(payload.text.replace(/\s+$/, ''));
+          } else if (payload.kind === 'error') {
+            pasteNotice = payload.message;
+            renderFrame();
+          }
           i += 1;
           continue;
         }

@@ -13,6 +13,7 @@ export const DEEPSEEK_MODELS = [
     maxOutputTokens: 384_000,
     supportsReasoning: true,
     supportsTools: true,
+    supportsVision: true,
     pricingPer1M: {
       inputCacheHit: 0.07,
       inputCacheMiss: 0.27,
@@ -27,6 +28,7 @@ export const DEEPSEEK_MODELS = [
     maxOutputTokens: 384_000,
     supportsReasoning: true,
     supportsTools: true,
+    supportsVision: false,
     pricingPer1M: {
       inputCacheHit: 0.14,
       inputCacheMiss: 0.55,

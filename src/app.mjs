@@ -461,14 +461,19 @@ export async function runApp(argv = []) {
     persistSession();
 
     // Auto-titular la sesión en segundo plano tras el primer intercambio
-    if (!state.sessionTitle && lastAssistantContent && !String(userText).startsWith('[MODO GOAL')) {
+    const plainUserText = typeof userText === 'string'
+      ? userText
+      : Array.isArray(userText)
+        ? userText.filter((p) => p?.type === 'text' && p.text).map((p) => p.text).join(' ')
+        : '';
+    if (!state.sessionTitle && lastAssistantContent && !plainUserText.startsWith('[MODO GOAL')) {
       const capturedSessionId = state.sessionId;
       generateSessionTitle({
         apiKey: cfg.apiKey,
         auth,
         baseUrl: cfg.baseUrl,
         model: cfg.model,
-        userText,
+        userText: plainUserText || 'Screenshot analysis',
         assistantText: lastAssistantContent,
       }).then((title) => {
         if (!title) return;
@@ -756,6 +761,31 @@ export async function runApp(argv = []) {
           printError(`No se encontró la sesión "${line.sessionId}".`);
         }
       }
+      continue;
+    }
+
+    if (line && typeof line === 'object' && line.__promptWithImages) {
+      const modelInfo = getModelInfo(cfg.model);
+      const isEs = getLanguage() === 'es';
+      if (!modelInfo?.supportsVision) {
+        printWarn(
+          isEs
+            ? `El modelo "${cfg.model}" no soporta visión. Cambia a deepseek-flash con /model para analizar capturas.`
+            : `Model "${cfg.model}" does not support vision. Switch to deepseek-flash with /model to analyze screenshots.`
+        );
+        continue;
+      }
+      const promptText =
+        line.text?.trim() ||
+        (isEs ? 'Analiza esta captura de pantalla.' : 'Analyze this screenshot.');
+      const multimodalContent = [
+        { type: 'text', text: promptText },
+        ...line.images.map((img) => ({
+          type: 'image_url',
+          image_url: { url: img.dataUrl },
+        })),
+      ];
+      await runAgentTurn(multimodalContent, rl);
       continue;
     }
 
