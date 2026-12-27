@@ -66,6 +66,89 @@ export async function generateSessionTitle({
   }
 }
 
+export function exportSessionToMarkdown({
+  sessionId,
+  title,
+  model,
+  cwd,
+  messages,
+  stats,
+  outputPath,
+}) {
+  const safeSlug = String(title || sessionId || 'deepseek-session')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'deepseek-session';
+
+  const target = outputPath
+    ? (path.isAbsolute(outputPath) ? outputPath : path.resolve(cwd || process.cwd(), outputPath))
+    : path.join(cwd || process.cwd(), `${safeSlug}.md`);
+
+  const finalPath = target.toLowerCase().endsWith('.md') ? target : `${target}.md`;
+
+  const lines = [
+    `# ${title || sessionId || 'DeepSeek Code CLI Session'}`,
+    ``,
+    `- **Session ID:** \`${sessionId}\``,
+    `- **Model:** \`${model}\``,
+    `- **Workspace:** \`${cwd}\``,
+    `- **Exported:** ${new Date().toISOString()}`,
+  ];
+
+  if (stats) {
+    lines.push(
+      `- **Tokens:** prompt \`${stats.totalPromptTokens || 0}\` · cache hit \`${stats.totalCacheHitTokens || 0}\` · completion \`${stats.totalCompletionTokens || 0}\` · saved \`${stats.totalSavedTokens || 0}\``,
+      `- **Estimated cost:** $${Number(stats.totalCostUsd || 0).toFixed(5)} USD`
+    );
+  }
+
+  lines.push('', '---', '');
+
+  const visible = (messages || []).filter((m) => m.role !== 'system');
+  for (const m of visible) {
+    if (m.role === 'user') {
+      const content = typeof m.content === 'string' ? m.content.trim() : '';
+      if (m._isCompactionSummary || content.startsWith('<conversation_compaction_summary>')) {
+        const clean = content.replace(/<\/?conversation_compaction_summary>/g, '').trim();
+        lines.push('### Compaction Summary', '', clean, '', '---', '');
+      } else {
+        lines.push('## User', '', content, '');
+      }
+      continue;
+    }
+
+    if (m.role === 'assistant') {
+      if (m._isCompactionSummary) continue;
+      lines.push(`## DeepSeek (${model})`, '');
+      if (typeof m.content === 'string' && m.content.trim()) {
+        lines.push(m.content.trim(), '');
+      }
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+        lines.push('**Tools used:**');
+        for (const tc of m.tool_calls) {
+          const name = tc.function?.name || 'tool';
+          let detail = '';
+          try {
+            const parsed = JSON.parse(tc.function?.arguments || '{}');
+            detail = parsed.path || parsed.command || parsed.query || parsed.url || parsed.role || parsed.name || '';
+          } catch {
+            detail = '';
+          }
+          lines.push(detail ? `- \`${name}\`: \`${String(detail).slice(0, 120)}\`` : `- \`${name}\``);
+        }
+        lines.push('');
+      }
+    }
+  }
+
+  fs.mkdirSync(path.dirname(finalPath), { recursive: true });
+  fs.writeFileSync(finalPath, lines.join('\n'), 'utf8');
+  return finalPath;
+}
+
 export function listSessions(limit = 12) {
   ensureDirs();
   const files = fs

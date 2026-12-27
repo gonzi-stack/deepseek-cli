@@ -8,7 +8,7 @@ import { streamChatCompletion } from './client.mjs';
 import { estimateMessagesTokens, optimizeMessagesForRequest } from './tokens.mjs';
 import { shouldCompact, compactMessages, getCompactionThreshold } from './compactor.mjs';
 import { TOOL_DEFINITIONS, executeTool } from './tools.mjs';
-import { createSessionId, saveSession, loadSession, listSessions, generateSessionTitle } from './session.mjs';
+import { createSessionId, saveSession, loadSession, listSessions, generateSessionTitle, exportSessionToMarkdown } from './session.mjs';
 import { PERMISSION_MODES, evaluatePermission, addAllowRule } from './permissions.mjs';
 import { initProjectMemoryFile } from './memory.mjs';
 import {
@@ -90,6 +90,7 @@ function printHelp() {
     ['/whoami', '/whoami'],
     ['/key', '/key <api-key>'],
     ['/load', '/load <id>'],
+    ['/export', '/export [file.md]'],
     ['/clear', '/clear'],
     ['/help', '/help'],
     ['/exit', '/exit'],
@@ -591,6 +592,7 @@ export async function runApp(argv = []) {
     { name: '/whoami' },
     { name: '/key', needsArg: true },
     { name: '/load', needsArg: true },
+    { name: '/export', needsArg: false },
     { name: '/clear' },
     { name: '/help' },
     { name: '/exit' },
@@ -1427,6 +1429,42 @@ export async function runApp(argv = []) {
           printError(`No se encontró la sesión "${picked}".`);
         } else {
           openLoadedSession(loaded);
+        }
+        continue;
+      }
+
+      if (cmd === '/export' || cmd === '/exportar') {
+        const isEs = getLanguage() === 'es';
+        const visibleCount = state.messages.filter((m) => m.role !== 'system').length;
+        if (visibleCount === 0) {
+          printInfo(isEs ? 'Aún no hay mensajes para exportar.' : 'No messages to export yet.');
+          continue;
+        }
+        try {
+          const outPath = exportSessionToMarkdown({
+            sessionId: state.sessionId,
+            title: state.sessionTitle,
+            model: cfg.model,
+            cwd,
+            messages: state.messages,
+            stats: {
+              totalPromptTokens: state.totalPromptTokens,
+              totalCacheHitTokens: state.totalCacheHitTokens,
+              totalCompletionTokens: state.totalCompletionTokens,
+              totalSavedTokens: state.totalSavedTokens,
+              totalCostUsd: state.totalCostUsd,
+            },
+            outputPath: arg || undefined,
+          });
+          printSuccess(
+            isEs ? `Sesión exportada a: ${outPath}` : `Session exported to: ${outPath}`
+          );
+        } catch (err) {
+          printError(
+            isEs
+              ? `Error al exportar sesión: ${err?.message || err}`
+              : `Failed to export session: ${err?.message || err}`
+          );
         }
         continue;
       }
