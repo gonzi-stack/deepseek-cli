@@ -413,6 +413,7 @@ export async function readPromptWithSlashPalette({
   return new Promise((resolve) => {
     let buffer = '';
     let cursorPos = 0;
+    let prevCursorRow = 0;
     let selectedAll = false;
     let selectedIdx = 0;
     let paletteDismissed = false;
@@ -431,13 +432,60 @@ export async function readPromptWithSlashPalette({
       return commands.filter((c) => c.name.toLowerCase().startsWith(q));
     };
 
+    const getWrapWidth = () => Math.max(24, (process.stdout.columns || 80) - 1);
+
+    const buildWrappedLines = (text, wrapW) => {
+      const firstAvail = Math.max(10, wrapW - prefixVisibleLen);
+      const lines = [];
+      let pos = 0;
+      if (text.length === 0) return [''];
+      lines.push(text.slice(0, firstAvail));
+      pos = firstAvail;
+      while (pos < text.length) {
+        lines.push(text.slice(pos, pos + wrapW));
+        pos += wrapW;
+      }
+      return lines;
+    };
+
+    const getCursorRowCol = (cPos, wrapW) => {
+      const firstAvail = Math.max(10, wrapW - prefixVisibleLen);
+      if (cPos <= firstAvail) {
+        if (cPos === firstAvail && buffer.length > firstAvail) {
+          return { row: 1, col: 0 };
+        }
+        return { row: 0, col: prefixVisibleLen + cPos };
+      }
+      const rem = cPos - firstAvail;
+      return {
+        row: 1 + Math.floor(rem / wrapW),
+        col: rem % wrapW,
+      };
+    };
+
+    const clearPromptBlock = () => {
+      let seq = '';
+      if (prevCursorRow > 0) seq += `\x1b[${prevCursorRow}A`;
+      seq += '\r\x1b[0J';
+      return seq;
+    };
+
     const renderFrame = (showMenu = true) => {
-      process.stdout.write('\r\x1b[0J');
-      const renderedBuffer =
-        selectedAll && buffer.length > 0
-          ? `\x1b[48;2;59;130;246m\x1b[38;2;255;255;255m${buffer}${C.reset}`
-          : buffer;
-      process.stdout.write(prefixText + renderedBuffer);
+      const wrapW = getWrapWidth();
+      const wrapped = buildWrappedLines(buffer, wrapW);
+      const endRow = wrapped.length - 1;
+      const { row: curRow, col: curCol } = getCursorRowCol(cursorPos, wrapW);
+
+      let out = '\x1b[?2026h' + clearPromptBlock();
+
+      // Pintar líneas del prompt con saltos explícitos (evita auto-wrap y duplicación)
+      for (let i = 0; i < wrapped.length; i++) {
+        const seg =
+          selectedAll && wrapped[i].length > 0
+            ? `\x1b[48;2;59;130;246m\x1b[38;2;255;255;255m${wrapped[i]}${C.reset}`
+            : wrapped[i];
+        out += i === 0 ? `${prefixText}${seg}` : `\n${seg}`;
+      }
 
       const matches = showMenu ? getMatches() : [];
       if (matches.length > 0) {
@@ -470,20 +518,22 @@ export async function readPromptWithSlashPalette({
             : `  ${C.muted}${t('paletteHint')}${C.reset}`;
         lines.push(footer);
 
-        process.stdout.write('\n' + lines.join('\n'));
+        out += '\n' + lines.join('\n');
         drawnMenuLines = lines.length;
-
-        const col = prefixVisibleLen + cursorPos;
-        process.stdout.write(`\x1b[${drawnMenuLines}A\r\x1b[${col}C`);
       } else {
         drawnMenuLines = 0;
-        const col = prefixVisibleLen + cursorPos;
-        process.stdout.write(`\r\x1b[${col}C`);
       }
 
-      if (enableTabs && (tabs.length > 0 || activeSessionId)) {
-        tabHitboxes = renderSessionTabs(tabs, activeSessionId);
-      }
+      // Posicionar cursor exactamente en (curRow, curCol)
+      const totalBottomRow = endRow + drawnMenuLines;
+      const moveUp = totalBottomRow - curRow;
+      if (moveUp > 0) out += `\x1b[${moveUp}A`;
+      out += '\r';
+      if (curCol > 0) out += `\x1b[${curCol}C`;
+      out += '\x1b[?2026l';
+
+      prevCursorRow = curRow;
+      process.stdout.write(out);
     };
 
     const cleanup = () => {
@@ -495,8 +545,14 @@ export async function readPromptWithSlashPalette({
     const finish = (value) => {
       if (settled) return;
       settled = true;
-      process.stdout.write('\r\x1b[0J');
-      process.stdout.write(prefixText + (typeof value === 'string' ? value : '') + '\n');
+      const wrapW = getWrapWidth();
+      const lines = buildWrappedLines(typeof value === 'string' ? value : '', wrapW);
+      let out = clearPromptBlock();
+      for (let i = 0; i < lines.length; i++) {
+        out += i === 0 ? `${prefixText}${lines[i]}` : `\n${lines[i]}`;
+      }
+      out += '\n';
+      process.stdout.write(out);
       cleanup();
       resolve(value);
     };
@@ -504,8 +560,8 @@ export async function readPromptWithSlashPalette({
     const finishTab = (hit) => {
       if (settled) return;
       settled = true;
-      // Borrar la línea del prompt + menú + header + gatito para evitar duplicados al re-renderizar
-      process.stdout.write(`\r\x1b[0J\x1b[${headerLines}A\r\x1b[0J`);
+      // Borrar todo el bloque del prompt + header + gatito para evitar duplicados
+      process.stdout.write(`${clearPromptBlock()}\x1b[${headerLines}A\r\x1b[0J`);
       cleanup();
       resolve({ __tabAction: hit.type, sessionId: hit.id });
     };
@@ -514,7 +570,7 @@ export async function readPromptWithSlashPalette({
       const matches = getMatches();
 
       if (name === 'ctrl-c') {
-        process.stdout.write('\r\x1b[0J\n');
+        process.stdout.write(`${clearPromptBlock()}\n`);
         settled = true;
         cleanup();
         resolve('/exit');
@@ -522,7 +578,7 @@ export async function readPromptWithSlashPalette({
       }
 
       if (name === 'ctrl-d' && buffer.length === 0) {
-        process.stdout.write('\r\x1b[0J\n');
+        process.stdout.write(`${clearPromptBlock()}\n`);
         settled = true;
         cleanup();
         resolve('/exit');
@@ -769,6 +825,9 @@ export async function readPromptWithSlashPalette({
     process.stdin.resume();
     if (enableTabs) {
       enableMouse();
+      if (tabs.length > 0 || activeSessionId) {
+        tabHitboxes = renderSessionTabs(tabs, activeSessionId);
+      }
     }
     renderFrame();
     process.stdin.on('data', onRawData);
