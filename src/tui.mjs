@@ -24,6 +24,31 @@ function readClipboardText() {
   }
 }
 
+function writeClipboardText(text) {
+  try {
+    if (process.platform === 'win32') {
+      execSync(
+        'powershell -NoProfile -NonInteractive -Command "$input | Set-Clipboard"',
+        { input: String(text || ''), encoding: 'utf8', stdio: ['pipe', 'ignore', 'ignore'], timeout: 4000 }
+      );
+      return true;
+    }
+    if (process.platform === 'darwin') {
+      execSync('pbcopy', { input: String(text || ''), encoding: 'utf8', stdio: ['pipe', 'ignore', 'ignore'], timeout: 3000 });
+      return true;
+    }
+    execSync('xclip -selection clipboard', {
+      input: String(text || ''),
+      encoding: 'utf8',
+      stdio: ['pipe', 'ignore', 'ignore'],
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Paleta truecolor estilo DeepSeek / OpenCode
 const C = {
   reset: '\x1b[0m',
@@ -597,6 +622,12 @@ export async function readPromptWithSlashPalette({
       const matches = getMatches();
 
       if (name === 'ctrl-c') {
+        if (selectedAll && buffer.length > 0) {
+          writeClipboardText(buffer);
+          selectedAll = false;
+          renderFrame();
+          return;
+        }
         process.stdout.write(`${clearPromptBlock()}\n`);
         settled = true;
         cleanup();
