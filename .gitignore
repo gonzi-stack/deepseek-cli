@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Secrets & local config
+.env
+.env.local
+.env.*.local
+*.key
+
+# Build / temp artifacts
+*.log
+*.tgz
+*.tmp
+.DS_Store
+Thumbs.db

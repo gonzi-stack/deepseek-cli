@@ -1,0 +1,44 @@
+{
+  "name": "deepseek-cli",
+  "version": "1.0.0",
+  "description": "Agente de código de terminal exclusivo para modelos DeepSeek, con TUI moderna, auto-compresión estilo OpenCode y ahorrador mayoritario de tokens.",
+  "type": "module",
+  "bin": {
+    "ds": "./bin/ds.mjs",
+    "deepseek": "./bin/ds.mjs",
+    "deepseek-cli": "./bin/ds.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    ".agents",
+    "AGENTS.md",
+    "README.md",
+    ".env.example"
+  ],
+  "scripts": {
+    "start": "node ./bin/ds.mjs",
+    "check": "node --check ./bin/ds.mjs && node --check ./src/gatito.mjs && node --check ./src/i18n.mjs && node --check ./src/config.mjs && node --check ./src/auth.mjs && node --check ./src/models.mjs && node --check ./src/permissions.mjs && node --check ./src/memory.mjs && node --check ./src/skills.mjs && node --check ./src/prompts.mjs && node --check ./src/checkpoints.mjs && node --check ./src/subagent.mjs && node --check ./src/tokens.mjs && node --check ./src/compactor.mjs && node --check ./src/client.mjs && node --check ./src/tools.mjs && node --check ./src/tui.mjs && node --check ./src/session.mjs && node --check ./src/app.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "deepseek",
+    "cli",
+    "tui",
+    "coding-agent",
+    "opencode",
+    "compaction",
+    "token-saver"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gonzi-stack/deepseek-cli.git"
+  },
+  "homepage": "https://github.com/gonzi-stack/deepseek-cli#readme",
+  "bugs": {
+    "url": "https://github.com/gonzi-stack/deepseek-cli/issues"
+  },
+  "license": "MIT"
+}
