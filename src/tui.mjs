@@ -599,9 +599,10 @@ export async function readPromptWithSlashPalette({
         if (matches.length > 0) {
           const chosen = matches[selectedIdx]?.name || buffer;
           finish(chosen);
-        } else {
+        } else if (buffer.trim().length > 0) {
           finish(buffer);
         }
+        // Si está vacío, ignorar Enter para no duplicar el gatito ni el bloque del prompt
         return;
       }
 
