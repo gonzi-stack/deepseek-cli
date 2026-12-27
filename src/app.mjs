@@ -715,7 +715,9 @@ export async function runApp(argv = []) {
     return tabs.slice(0, 4);
   };
 
-  let tabsEnabled = true;
+  // Por defecto desactivadas para permitir selección con mouse, clic derecho copiar y scroll nativo.
+  // Se pueden activar en cualquier momento con: /tabs on
+  let tabsEnabled = false;
 
   while (true) {
     let line;
