@@ -1,6 +1,28 @@
 import readline from 'node:readline';
+import { execSync } from 'node:child_process';
 import { dibujarMini, animarMini } from './gatito.mjs';
 import { t } from './i18n.mjs';
+
+function readClipboardText() {
+  try {
+    if (process.platform === 'win32') {
+      return execSync(
+        'powershell -NoProfile -NonInteractive -Command "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw"',
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000 }
+      ).replace(/\r\n/g, '\n');
+    }
+    if (process.platform === 'darwin') {
+      return execSync('pbpaste', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
+    }
+    return execSync('xclip -o -selection clipboard', {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    });
+  } catch {
+    return '';
+  }
+}
 
 // Paleta truecolor estilo DeepSeek / OpenCode
 const C = {
@@ -805,6 +827,12 @@ export async function readPromptWithSlashPalette({
         if (ch === '\x03') { handleAction('ctrl-c'); i += 1; continue; }
         if (ch === '\x04') { handleAction('ctrl-d'); i += 1; continue; }
         if (ch === '\x01' || ch === '\x05') { handleAction('select-all'); i += 1; continue; }
+        if (ch === '\x16') {
+          const pasted = readClipboardText();
+          if (pasted) insertText(pasted.replace(/\s+$/, ''));
+          i += 1;
+          continue;
+        }
         if (ch === '\r' || ch === '\n') { handleAction('return'); i += 1; continue; }
         if (ch === '\t') { handleAction('tab'); i += 1; continue; }
         if (ch === '\x7f' || ch === '\x08') { handleAction('backspace'); i += 1; continue; }
