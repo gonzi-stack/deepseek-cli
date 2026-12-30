@@ -166,6 +166,7 @@ export async function compactMessages({
   const ackMsg = {
     role: 'assistant',
     content: 'Contexto compactado. Continuaré desde el resumen y el historial reciente.',
+    reasoning_content: '',
     _isCompactionSummary: true,
   };
 

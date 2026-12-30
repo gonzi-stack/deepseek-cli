@@ -266,12 +266,24 @@ async function runWebSearch(query, maxResults = 5) {
   return { ok: true, output: results.join('\n\n') };
 }
 
-function isBlockedIp(ip) {
+export function isBlockedIp(ip) {
   if (!ip) return true;
   let normalized = String(ip).trim().toLowerCase();
-  // Desenvolver IPv4-mapped IPv6 (ej. ::ffff:127.0.0.1)
+  // Desenvolver IPv4-mapped IPv6 en decimal (::ffff:127.0.0.1) o hex (::ffff:7f00:1)
   if (normalized.startsWith('::ffff:')) {
-    normalized = normalized.slice(7);
+    const rest = normalized.slice(7);
+    if (net.isIP(rest) === 4) {
+      normalized = rest;
+    } else {
+      const hexParts = rest.split(':');
+      if (hexParts.length === 2 && hexParts.every((h) => /^[0-9a-f]{1,4}$/.test(h))) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        normalized = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      } else {
+        return true;
+      }
+    }
   }
   const version = net.isIP(normalized);
   if (version === 4) {
@@ -280,6 +292,7 @@ function isBlockedIp(ip) {
     const [a, b] = parts;
     if (a === 0) return true;                          // 0.0.0.0/8
     if (a === 10) return true;                         // 10.0.0.0/8
+    if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT / metadata)
     if (a === 127) return true;                        // 127.0.0.0/8
     if (a === 169 && b === 254) return true;           // 169.254.0.0/16 (cloud metadata)
     if (a === 172 && b >= 16 && b <= 31) return true;  // 172.16.0.0/12
@@ -292,7 +305,8 @@ function isBlockedIp(ip) {
     if (/^fe[89ab]/.test(normalized)) return true;                              // fe80::/10
     return false;
   }
-  return false;
+  // IP inválida o no reconocida: bloquear por defecto
+  return true;
 }
 
 export async function validateSafeUrl(rawUrl, { resolveDns = true } = {}) {
@@ -344,6 +358,7 @@ export async function runWebFetch(rawUrl, maxOutputChars = 6000, { maxRedirects 
     });
 
     if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => {});
       const loc = res.headers.get('location');
       if (!loc) {
         return { ok: false, output: `Redirección sin cabecera Location (${res.status}).` };
@@ -366,10 +381,31 @@ export async function runWebFetch(rawUrl, maxOutputChars = 6000, { maxRedirects 
 
 const IGNORE_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.venv', '__pycache__']);
 
-function realpathNearest(targetPath) {
-  let cur = targetPath;
+function realpathNearest(targetPath, depth = 0) {
+  if (depth > 16) return path.resolve(targetPath);
+  let cur = path.resolve(targetPath);
   const tail = [];
-  while (!fs.existsSync(cur)) {
+  while (true) {
+    let stat = null;
+    try {
+      stat = fs.lstatSync(cur);
+    } catch {
+      stat = null;
+    }
+    if (stat) {
+      if (stat.isSymbolicLink()) {
+        try {
+          const linkTarget = fs.readlinkSync(cur);
+          const resolvedLink = path.isAbsolute(linkTarget)
+            ? linkTarget
+            : path.resolve(path.dirname(cur), linkTarget);
+          return realpathNearest(path.join(resolvedLink, ...tail), depth + 1);
+        } catch {
+          return path.resolve(targetPath);
+        }
+      }
+      break;
+    }
     const parent = path.dirname(cur);
     if (parent === cur) break;
     tail.unshift(path.basename(cur));

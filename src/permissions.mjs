@@ -100,6 +100,8 @@ function matchesAllowSegment(pattern, segment) {
   return normSeg === normPattern || normSeg.startsWith(`${normPattern} `);
 }
 
+const DANGEROUS_ALLOW_METACHARS = /(\$\(|`|>|<|(?<!&)&(?!&))/;
+
 function isCommandAllowedByRules(allowList, rawCommand) {
   const raw = String(rawCommand || '').trim();
   if (!raw) return null;
@@ -118,8 +120,9 @@ function isCommandAllowedByRules(allowList, rawCommand) {
     }
   }
 
-  // Si contiene comentarios shell (#) fuera de comillas simples/dobles, no auto-aprobar por prefijo
-  if (/(^|\s)#/.test(raw)) return null;
+  // Si contiene comentarios shell (#), sustitución ($( / `), & simple (background / cmd.exe),
+  // o redirecciones (>, >>, <), nunca auto-aprobar por prefijo.
+  if (/(^|\s)#/.test(raw) || DANGEROUS_ALLOW_METACHARS.test(raw)) return null;
 
   const segments = raw.split(/&&|\|\||[;|\r\n]/).map((s) => s.trim()).filter(Boolean);
   if (segments.length === 0) return null;
@@ -235,10 +238,7 @@ export function addAllowRule(perms, toolName, args) {
   let rule = toolName;
   if (toolName === 'run_command' && args?.command) {
     const cleanCmd = String(args.command).trim().replace(/\s+/g, ' ');
-    // Para comandos de evaluación inline, guardar el comando EXACTO (nunca un prefijo genérico de 2 palabras)
-    rule = isInlineEvalCommand(cleanCmd)
-      ? `run_command:${cleanCmd}`
-      : `run_command:${cleanCmd.split(/\s+/).slice(0, 2).join(' ')}`;
+    rule = `run_command:${cleanCmd}`;
   }
   if (!next.allow.includes(rule)) {
     next.allow.push(rule);

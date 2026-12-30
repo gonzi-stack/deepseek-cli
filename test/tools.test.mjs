@@ -3,22 +3,45 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveSafePath, validateSafeUrl, runWebFetch, executeTool } from '../src/tools.mjs';
+import { resolveSafePath, isBlockedIp, validateSafeUrl, runWebFetch, executeTool } from '../src/tools.mjs';
 
-test('resolveSafePath blocks traversal and absolute paths outside cwd', () => {
+test('resolveSafePath blocks traversal, absolute paths, and dangling symlinks outside cwd', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-jail-'));
   try {
     const inside = resolveSafePath(tmpDir, 'src/a.js');
     assert.ok(inside.startsWith(fs.realpathSync(tmpDir)));
     assert.throws(() => resolveSafePath(tmpDir, '../outside.txt'), /Acceso denegado/);
     assert.throws(() => resolveSafePath(tmpDir, path.resolve(tmpDir, '..', 'secret.txt')), /Acceso denegado/);
+
+    const danglingLink = path.join(tmpDir, 'dangling-out');
+    let linkCreated = false;
+    try {
+      fs.symlinkSync(path.resolve(tmpDir, '..', 'does-not-exist-target'), danglingLink);
+      linkCreated = true;
+    } catch {
+      // Entorno Windows sin privilegios de symlink
+    }
+    if (linkCreated) {
+      assert.throws(() => resolveSafePath(tmpDir, 'dangling-out'), /Acceso denegado/);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('web_fetch SSRF blocks localhost, loopback, private IPs, and cloud metadata', async () => {
-  for (const url of ['http://127.0.0.1/admin', 'http://localhost:3000', 'http://169.254.169.254/latest/meta-data']) {
+test('web_fetch SSRF blocks localhost, loopback, private IPs, hex IPv6-mapped, CGNAT, and cloud metadata', async () => {
+  assert.equal(isBlockedIp('::ffff:7f00:1'), true);
+  assert.equal(isBlockedIp('100.100.100.200'), true);
+  assert.equal(isBlockedIp('not-an-ip'), true);
+  assert.equal(isBlockedIp('1.1.1.1'), false);
+
+  for (const url of [
+    'http://127.0.0.1/admin',
+    'http://localhost:3000',
+    'http://169.254.169.254/latest/meta-data',
+    'http://100.100.100.200/latest/meta-data',
+    'http://[::ffff:7f00:1]/admin',
+  ]) {
     const check = await validateSafeUrl(url, { resolveDns: false });
     assert.equal(check.ok, false, `expected block for ${url}`);
     const fetched = await runWebFetch(url);

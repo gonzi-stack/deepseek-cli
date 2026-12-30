@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { estimateCostUsd, isPeakPricingUtc } from '../src/models.mjs';
 import { estimateMessageTokens, optimizeMessagesForRequest } from '../src/tokens.mjs';
-import { splitForCompaction } from '../src/compactor.mjs';
+import { splitForCompaction, compactMessages } from '../src/compactor.mjs';
 import { createSessionId } from '../src/session.mjs';
 
 test('estimateCostUsd calculates peak and off-peak pricing accurately', () => {
@@ -109,4 +109,40 @@ test('estimateMessageTokens counts multimodal images with flat estimate', () => 
 test('createSessionId avoids collisions within the same second', () => {
   const ids = new Set(Array.from({ length: 20 }, () => createSessionId()));
   assert.equal(ids.size, 20);
+});
+
+test('compactMessages synthetic assistant ack includes reasoning_content empty string', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    const sse =
+      'data: {"choices":[{"delta":{"content":"Resumen breve"}}]}\n\n' +
+      'data: [DONE]\n\n';
+    return new Response(sse, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+  try {
+    const msgs = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'a '.repeat(400) },
+      { role: 'assistant', content: 'b '.repeat(400) },
+      { role: 'user', content: 'c '.repeat(400) },
+      { role: 'assistant', content: 'd '.repeat(400) },
+      { role: 'user', content: 'final short question' },
+    ];
+    const res = await compactMessages({
+      apiKey: 'sk-test-fake',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-flash',
+      messages: msgs,
+      compactionCfg: { auto: true, keepTokens: 20 },
+    });
+    assert.equal(res.compacted, true);
+    const ack = res.messages.find((m) => m.role === 'assistant' && m._isCompactionSummary);
+    assert.ok(ack);
+    assert.equal(ack.reasoning_content, '');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

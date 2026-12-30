@@ -7,7 +7,7 @@ import { completeOnce } from './client.mjs';
 export function createSessionId() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
-  const suffix = randomBytes(2).toString('hex');
+  const suffix = randomBytes(4).toString('hex');
   return `ds-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${suffix}`;
 }
 

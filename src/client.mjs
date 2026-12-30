@@ -105,6 +105,7 @@ export async function streamChatCompletion({
     if (res.ok || !RETRYABLE_STATUSES.has(res.status) || attempt === MAX_RETRIES || signal?.aborted) {
       break;
     }
+    await res.body?.cancel().catch(() => {});
     const backoffMs = 600 * Math.pow(2, attempt);
     await sleep(backoffMs, signal);
   }
