@@ -8,6 +8,7 @@ export const CONFIG_DIR = path.join(os.homedir(), '.deepseek-cli');
 export const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 export const SESSIONS_DIR = path.join(CONFIG_DIR, 'sessions');
 export const USER_SKILLS_DIR = path.join(CONFIG_DIR, 'skills');
+export const PLANS_DIR = path.join(CONFIG_DIR, 'plans');
 
 export const DEFAULT_CONFIG = {
   apiKey: '',
@@ -62,6 +63,7 @@ export function ensureDirs() {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   fs.mkdirSync(SESSIONS_DIR, { recursive: true });
   fs.mkdirSync(USER_SKILLS_DIR, { recursive: true });
+  fs.mkdirSync(PLANS_DIR, { recursive: true });
 }
 
 export function loadConfig(cwd = process.cwd()) {

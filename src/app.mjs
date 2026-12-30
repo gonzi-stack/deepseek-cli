@@ -1,7 +1,7 @@
 import readline from 'node:readline';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig, saveConfig, CONFIG_FILE } from './config.mjs';
+import { loadConfig, saveConfig, CONFIG_FILE, PLANS_DIR, ensureDirs } from './config.mjs';
 import { loadAuth, clearAuth, loginWithDeepSeekAccount } from './auth.mjs';
 import { DEEPSEEK_MODELS, assertDeepSeekModel, getModelInfo, estimateCostUsd } from './models.mjs';
 import { streamChatCompletion } from './client.mjs';
@@ -178,6 +178,30 @@ export async function runApp(argv = []) {
     return Math.round((state.totalCacheHitTokens / state.totalPromptTokens) * 100);
   };
 
+  const syncTempPlanFile = () => {
+    try {
+      ensureDirs();
+      const planFile = path.join(PLANS_DIR, `${state.sessionId}.json`);
+      const tasks = state.taskPlan?.tasks || [];
+      const hasPending = tasks.some((item) => item.status !== 'done');
+      if (tasks.length === 0 || !hasPending) {
+        if (fs.existsSync(planFile)) fs.unlinkSync(planFile);
+      } else {
+        fs.writeFileSync(planFile, JSON.stringify(state.taskPlan, null, 2), 'utf8');
+      }
+    } catch {
+      // No bloquear el flujo del agente por errores de plan temporal
+    }
+  };
+
+  const formatActivePlanNote = (plan) => {
+    const tasks = plan?.tasks || [];
+    if (tasks.length === 0 || tasks.every((item) => item.status === 'done')) return '';
+    const reqs = (plan.requirements || []).slice(0, 6).map((r) => `- ${r}`).join('\n');
+    const list = tasks.map((item) => `[${item.status}] ${item.title}`).join('\n');
+    return `<active_plan>\n${reqs ? `Requisitos:\n${reqs}\n` : ''}Pasos:\n${list}\n</active_plan>`;
+  };
+
   const persistSession = () => {
     saveSession({
       id: state.sessionId,
@@ -219,6 +243,16 @@ export async function runApp(argv = []) {
         return false;
       }
       state.messages = res.messages;
+      // Si hay un plan temporal incompleto, reinyectarlo de forma compacta tras compactar
+      // para que el modelo no pierda el checklist ni gaste tokens replanificando.
+      const planNote = formatActivePlanNote(state.taskPlan);
+      if (planNote) {
+        state.messages.splice(Math.min(2, state.messages.length), 0, {
+          role: 'user',
+          content: planNote,
+          _isCompactionSummary: true,
+        });
+      }
       state.compactionSavedTokens += res.savedTokens || 0;
       state.compactionsCount += 1;
       printSuccess(
@@ -366,6 +400,7 @@ export async function runApp(argv = []) {
               ? parsedArgs.requirements.map((r) => String(r).trim()).filter(Boolean)
               : (state.taskPlan?.requirements || []);
           state.taskPlan = { requirements: nextReqs, tasks: nextTasks };
+          syncTempPlanFile();
           printTaskChecklist(nextTasks, nextReqs);
           const doneCount = nextTasks.filter((item) => item.status === 'done').length;
           state.messages.push({
