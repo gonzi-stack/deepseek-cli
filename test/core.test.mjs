@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { estimateCostUsd, isPeakPricingUtc } from '../src/models.mjs';
 import { estimateMessageTokens, optimizeMessagesForRequest } from '../src/tokens.mjs';
-import { splitForCompaction, compactMessages } from '../src/compactor.mjs';
+import { splitForCompaction, compactMessages, serializeHistoryForSummary } from '../src/compactor.mjs';
 import { createSessionId } from '../src/session.mjs';
 
 test('estimateCostUsd calculates peak and off-peak pricing accurately', () => {
@@ -109,6 +109,28 @@ test('estimateMessageTokens counts multimodal images with flat estimate', () => 
 test('createSessionId avoids collisions within the same second', () => {
   const ids = new Set(Array.from({ length: 20 }, () => createSessionId()));
   assert.equal(ids.size, 20);
+});
+
+test('serializeHistoryForSummary includes tool_calls names and truncated arguments', () => {
+  const transcript = serializeHistoryForSummary([
+    {
+      role: 'assistant',
+      content: 'Revisando archivo',
+      tool_calls: [
+        {
+          id: 'c1',
+          type: 'function',
+          function: {
+            name: 'edit_file',
+            arguments: JSON.stringify({ path: 'src/app.mjs', target: 'foo', replacement: 'bar' }),
+          },
+        },
+      ],
+    },
+  ]);
+  assert.ok(transcript.includes('edit_file('));
+  assert.ok(transcript.includes('src/app.mjs'));
+  assert.ok(transcript.includes('Revisando archivo'));
 });
 
 test('compactMessages synthetic assistant ack includes reasoning_content empty string', async () => {

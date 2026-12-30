@@ -94,10 +94,8 @@ function matchesAllowSegment(pattern, segment) {
   const normSeg = String(segment || '').trim().replace(/\s+/g, ' ').toLowerCase();
   const normPattern = String(pattern || '').trim().replace(/\s+/g, ' ').toLowerCase();
   if (!normSeg || !normPattern) return false;
-  if (isInlineEvalCommand(normPattern)) {
-    return normSeg === normPattern;
-  }
-  return normSeg === normPattern || normSeg.startsWith(`${normPattern} `);
+  // Match exacto del segmento normalizado (evita ej. "find ." -> "find . -delete")
+  return normSeg === normPattern;
 }
 
 const DANGEROUS_ALLOW_METACHARS = /(\$\(|`|>|<|(?<!&)&(?!&))/;
@@ -179,7 +177,7 @@ function isInlineEvalCommand(command) {
  * Evalúa si una herramienta debe ejecutarse automáticamente ('allow'),
  * pedir confirmación ('ask') o bloquearse ('deny').
  */
-export function evaluatePermission(toolName, args, perms = DEFAULT_PERMISSIONS) {
+export function evaluatePermission(toolName, args, perms = DEFAULT_PERMISSIONS, context = {}) {
   const mode = PERMISSION_MODES.includes(perms?.mode) ? perms.mode : 'default';
   const allowList = Array.isArray(perms?.allow) ? perms.allow : [];
   const denyList = Array.isArray(perms?.deny) ? perms.deny : [];
@@ -216,6 +214,30 @@ export function evaluatePermission(toolName, args, perms = DEFAULT_PERMISSIONS) 
   // 4. Lógica según el modo activo
   if (mode === 'bypassPermissions') {
     return { decision: 'allow', reason: 'Modo bypassPermissions activo' };
+  }
+
+  // web_fetch: pedir confirmación si el dominio no está aprobado o si incluye query string
+  if (toolName === 'web_fetch') {
+    let host = '';
+    let hasQuery = false;
+    try {
+      const parsed = new URL(String(args?.url || ''));
+      host = parsed.hostname.toLowerCase();
+      hasQuery = parsed.search.length > 0;
+    } catch {
+      return { decision: 'ask', reason: 'URL de web_fetch inválida o requiere confirmación.' };
+    }
+    const approved = context?.approvedFetchDomains;
+    const isApproved = approved instanceof Set && approved.has(host);
+    if (!isApproved || hasQuery) {
+      return {
+        decision: 'ask',
+        reason: hasQuery
+          ? `web_fetch incluye parámetros de query hacia "${host}" (requiere confirmación).`
+          : `web_fetch hacia dominio nuevo "${host}" (requiere confirmación).`,
+      };
+    }
+    return { decision: 'allow', reason: `Dominio "${host}" aprobado en esta sesión.` };
   }
 
   if (READ_ONLY_TOOLS.has(toolName)) {

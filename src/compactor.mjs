@@ -80,7 +80,7 @@ export function splitForCompaction(messages, keepTokens = 15000) {
   };
 }
 
-function serializeHistoryForSummary(messages) {
+export function serializeHistoryForSummary(messages) {
   const lines = [];
   for (const m of messages) {
     const role = m.role.toUpperCase();
@@ -97,8 +97,16 @@ function serializeHistoryForSummary(messages) {
       content = content.slice(0, 1200) + `\n... [${content.length - 1500} chars omitidos] ...\n` + content.slice(-300);
     }
     if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
-      const names = m.tool_calls.map((t) => t.function?.name).join(', ');
-      lines.push(`[${role} -> TOOLS: ${names}] ${content}`);
+      const formattedCalls = m.tool_calls.map((t) => {
+        const fnName = t.function?.name || 'tool';
+        const rawArgs = String(t.function?.arguments || '')
+          .replace(/\s*\r?\n\s*/g, ' ')
+          .replace(/[ \t]{2,}/g, ' ')
+          .trim();
+        const shortArgs = rawArgs.length > 200 ? rawArgs.slice(0, 200) + '…' : rawArgs;
+        return shortArgs ? `${fnName}(${shortArgs})` : fnName;
+      }).join(', ');
+      lines.push(`[${role} -> TOOLS: ${formattedCalls}] ${content}`);
     } else {
       lines.push(`[${role}] ${content}`);
     }

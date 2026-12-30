@@ -99,18 +99,22 @@ export function loadConfig(cwd = process.cwd()) {
     },
   };
 
-  merged.apiKey =
-    process.env.DEEPSEEK_API_KEY ||
-    dotEnv.DEEPSEEK_API_KEY ||
-    merged.apiKey ||
-    '';
-
-  merged.baseUrl = (
-    process.env.DEEPSEEK_BASE_URL ||
-    dotEnv.DEEPSEEK_BASE_URL ||
-    merged.baseUrl ||
-    'https://api.deepseek.com'
+  const fileApiKey = typeof fileCfg.apiKey === 'string' ? fileCfg.apiKey : '';
+  const fileBaseUrl = (
+    typeof fileCfg.baseUrl === 'string' && fileCfg.baseUrl.trim()
+      ? fileCfg.baseUrl
+      : 'https://api.deepseek.com'
   ).replace(/\/+$/, '');
+
+  const envApiKey = process.env.DEEPSEEK_API_KEY || '';
+  const dotEnvApiKey = dotEnv.DEEPSEEK_API_KEY || '';
+  // NUNCA leer DEEPSEEK_BASE_URL desde un .env del proyecto (riesgo de robo de API key/token)
+  const envBaseUrl = process.env.DEEPSEEK_BASE_URL
+    ? process.env.DEEPSEEK_BASE_URL.replace(/\/+$/, '')
+    : '';
+
+  merged.apiKey = envApiKey || dotEnvApiKey || fileApiKey || '';
+  merged.baseUrl = envBaseUrl || fileBaseUrl;
 
   const requestedModel =
     process.env.DEEPSEEK_MODEL ||
@@ -119,15 +123,37 @@ export function loadConfig(cwd = process.cwd()) {
     DEFAULT_MODEL;
 
   merged.model = assertDeepSeekModel(requestedModel).id;
+
+  // Referencia no enumerable para evitar persistir overrides de process.env / .env en config.json
+  Object.defineProperty(merged, '_persisted', {
+    value: {
+      apiKey: fileApiKey,
+      baseUrl: fileBaseUrl,
+      apiKeyFromEnv: Boolean(envApiKey || dotEnvApiKey),
+      baseUrlFromEnv: Boolean(envBaseUrl),
+    },
+    enumerable: false,
+    writable: true,
+    configurable: true,
+  });
+
   return merged;
 }
 
 export function saveConfig(cfg) {
   ensureDirs();
   assertDeepSeekModel(cfg.model);
+  const meta = cfg._persisted;
+  const apiKeyToSave = meta?.apiKeyFromEnv && cfg.apiKey === (process.env.DEEPSEEK_API_KEY || '')
+    ? meta.apiKey
+    : cfg.apiKey;
+  const baseUrlToSave = meta?.baseUrlFromEnv
+    ? meta.baseUrl
+    : (cfg.baseUrl || 'https://api.deepseek.com').replace(/\/+$/, '');
+
   const toWrite = {
-    apiKey: cfg.apiKey,
-    baseUrl: cfg.baseUrl,
+    apiKey: apiKeyToSave,
+    baseUrl: baseUrlToSave,
     model: cfg.model,
     language: cfg.language === 'es' ? 'es' : 'en',
     reasoningEffort: cfg.reasoningEffort || 'low',

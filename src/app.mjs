@@ -151,6 +151,14 @@ export async function runApp(argv = []) {
   }
 
   const checkpoints = new CheckpointManager(30);
+  // Estado de sesión en memoria: NUNCA se persiste en config.json
+  let sessionBypass = false;
+  const approvedFetchDomains = new Set();
+
+  const getEffectivePermissions = () =>
+    sessionBypass
+      ? { ...cfg.permissions, mode: 'bypassPermissions' }
+      : cfg.permissions;
 
   const state = {
     sessionId: createSessionId(),
@@ -170,7 +178,7 @@ export async function runApp(argv = []) {
   };
 
   const refreshSystemPrompt = () => {
-    const sysContent = buildSystemPrompt(cwd, cfg.permissions.mode, cfg.disabledSkills);
+    const sysContent = buildSystemPrompt(cwd, getEffectivePermissions().mode, cfg.disabledSkills);
     if (state.messages[0]?.role === 'system') {
       state.messages[0].content = sysContent;
     } else {
@@ -463,7 +471,9 @@ export async function runApp(argv = []) {
         printToolCard(name, String(preview).slice(0, 72), 'running');
 
         // 1. Evaluar permisos granulares (estilo Claude Code)
-        const permCheck = evaluatePermission(name, parsedArgs, cfg.permissions);
+        const permCheck = evaluatePermission(name, parsedArgs, getEffectivePermissions(), {
+          approvedFetchDomains,
+        });
         if (permCheck.decision === 'deny') {
           printToolCard(name, `bloqueado: ${permCheck.reason}`, 'err');
           state.messages.push({
@@ -497,8 +507,8 @@ export async function runApp(argv = []) {
           const ans = await askQuestion(rl, qText);
           const norm = ans.trim().toLowerCase();
           if (norm === 't' || norm === 'todo' || norm === 'all' || norm === 'si a todo' || norm === 'sí a todo' || norm === 'yes to all') {
-            // Solo en memoria para la sesión actual (NO persistir bypassPermissions en disco)
-            cfg.permissions.mode = 'bypassPermissions';
+            // Solo en memoria para la sesión actual (NO muta cfg.permissions.mode ni se persiste)
+            sessionBypass = true;
             refreshSystemPrompt();
             printSuccess(
               isEs
@@ -518,6 +528,11 @@ export async function runApp(argv = []) {
             });
             printToolCard(name, isEs ? 'cancelado por el usuario' : 'cancelled by user', 'err');
             continue;
+          } else if (name === 'web_fetch' && parsedArgs.url) {
+            try {
+              const u = new URL(String(parsedArgs.url));
+              if (!u.search) approvedFetchDomains.add(u.hostname.toLowerCase());
+            } catch {}
           }
         }
 
@@ -1228,6 +1243,7 @@ export async function runApp(argv = []) {
       }
 
       if (cmd === '/plan') {
+        sessionBypass = false;
         if (arg === 'on' || (!arg && cfg.permissions.mode !== 'plan')) {
           cfg.permissions.mode = 'plan';
           saveConfig(cfg);
@@ -1244,10 +1260,14 @@ export async function runApp(argv = []) {
 
       if (cmd === '/permissions') {
         if (PERMISSION_MODES.includes(arg)) {
+          sessionBypass = false;
           cfg.permissions.mode = arg;
           saveConfig(cfg);
           refreshSystemPrompt();
           printSuccess(`Modo de permisos cambiado a: ${arg}`);
+          if (arg === 'bypassPermissions') {
+            printWarn('Nota: bypassPermissions no es un sandbox y no frena comandos destructivos como rm -rf ~ o find / -delete.');
+          }
         } else {
           const picked = await interactiveSelect(
             'Modo de permisos granulares (estilo Claude Code):',
@@ -1255,11 +1275,12 @@ export async function runApp(argv = []) {
               { value: 'default', label: 'default', description: 'Lectura/web permitidas; ediciones y comandos piden confirmación.' },
               { value: 'acceptEdits', label: 'acceptEdits', description: 'Ediciones automáticas; comandos siguen pidiendo confirmación.' },
               { value: 'plan', label: 'plan', description: 'Solo lectura: bloquea modificaciones y comandos de shell.' },
-              { value: 'bypassPermissions', label: 'bypassPermissions', description: 'Ejecuta todo sin preguntar (respeta reglas deny).' },
+              { value: 'bypassPermissions', label: 'bypassPermissions', description: 'No es un sandbox: no frena comandos destructivos fuera de deny.' },
             ],
-            cfg.permissions.mode
+            getEffectivePermissions().mode
           );
           if (picked) {
+            sessionBypass = false;
             cfg.permissions.mode = picked;
             saveConfig(cfg);
             refreshSystemPrompt();
@@ -1587,7 +1608,7 @@ export async function runApp(argv = []) {
         const lines = [
           `${C.slate}${t('statsSession').padEnd(32)}${C.reset} ${state.sessionId}`,
           `${C.slate}${t('statsModel').padEnd(32)}${C.reset} ${C.cyan}${cfg.model}${C.reset}`,
-          `${C.slate}${t('statsPermissions').padEnd(32)}${C.reset} ${cfg.permissions.mode} (${cfg.permissions.allow.length} allow)`,
+          `${C.slate}${t('statsPermissions').padEnd(32)}${C.reset} ${getEffectivePermissions().mode} (${cfg.permissions.allow.length} allow)`,
           `${C.slate}${t('statsContext').padEnd(32)}${C.reset} ${formatTokens(ctxUsed)} / ${formatTokens(info.contextWindow)} (auto-compact: ${formatTokens(threshold)})`,
           `${C.slate}${t('statsAvoidedCum').padEnd(32)}${C.reset} ${C.emerald}${formatTokens(state.totalSavedTokens)}${C.reset} (saver: ${cfg.tokenSaver.enabled ? cfg.tokenSaver.mode : 'off'})`,
           `${C.slate}${t('statsLastReqSaved').padEnd(32)}${C.reset} ${C.cyan}${formatTokens(state.lastRequestTokensSaved)}${C.reset}`,
