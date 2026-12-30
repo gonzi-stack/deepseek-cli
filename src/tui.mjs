@@ -536,32 +536,59 @@ export async function readPromptWithSlashPalette({
 
     const getWrapWidth = () => Math.max(24, (process.stdout.columns || 80) - 1);
 
+    const collapseToSingleLine = (text) =>
+      String(text || '')
+        .replace(/\s*\r?\n\s*/g, ' ')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
+
     const buildWrappedLines = (text, wrapW) => {
       const firstAvail = Math.max(10, wrapW - prefixVisibleLen);
       const lines = [];
-      let pos = 0;
-      if (text.length === 0) return [''];
-      lines.push(text.slice(0, firstAvail));
-      pos = firstAvail;
-      while (pos < text.length) {
-        lines.push(text.slice(pos, pos + wrapW));
-        pos += wrapW;
+      const logicalLines = String(text || '').split('\n');
+      for (let li = 0; li < logicalLines.length; li++) {
+        const line = logicalLines[li];
+        const maxW = li === 0 ? firstAvail : wrapW;
+        if (line.length === 0) {
+          lines.push('');
+          continue;
+        }
+        let pos = 0;
+        while (pos < line.length) {
+          lines.push(line.slice(pos, pos + maxW));
+          pos += maxW;
+        }
       }
-      return lines;
+      return lines.length > 0 ? lines : [''];
     };
 
     const getCursorRowCol = (cPos, wrapW) => {
       const firstAvail = Math.max(10, wrapW - prefixVisibleLen);
-      if (cPos <= firstAvail) {
-        if (cPos === firstAvail && buffer.length > firstAvail) {
-          return { row: 1, col: 0 };
-        }
-        return { row: 0, col: prefixVisibleLen + cPos };
+      const before = buffer.slice(0, cPos);
+      const logicalBefore = before.split('\n');
+      let row = 0;
+      for (let li = 0; li < logicalBefore.length - 1; li++) {
+        const len = logicalBefore[li].length;
+        const maxW = li === 0 ? firstAvail : wrapW;
+        row += len === 0 ? 1 : Math.ceil(len / maxW);
       }
-      const rem = cPos - firstAvail;
+      const lastLineIdx = logicalBefore.length - 1;
+      const lastSeg = logicalBefore[lastLineIdx];
+      const maxW = lastLineIdx === 0 ? firstAvail : wrapW;
+      const colOffset = lastLineIdx === 0 ? prefixVisibleLen : 0;
+      const extraRows = Math.floor(lastSeg.length / maxW);
+      const colInRow = lastSeg.length % maxW;
+      // Si el cursor cae justo al final exacto de una línea llena antes del fin de línea lógica
+      if (lastSeg.length > 0 && colInRow === 0) {
+        const nextChar = buffer[cPos];
+        if (nextChar !== undefined && nextChar !== '\n') {
+          return { row: row + extraRows, col: lastLineIdx === 0 ? 0 : 0 };
+        }
+        return { row: row + extraRows - 1, col: colOffset + maxW };
+      }
       return {
-        row: 1 + Math.floor(rem / wrapW),
-        col: rem % wrapW,
+        row: row + extraRows,
+        col: (extraRows === 0 ? colOffset : 0) + colInRow,
       };
     };
 
@@ -657,7 +684,8 @@ export async function readPromptWithSlashPalette({
       if (settled) return;
       settled = true;
       const wrapW = getWrapWidth();
-      const lines = buildWrappedLines(typeof value === 'string' ? value : '', wrapW);
+      const displayVal = typeof value === 'string' ? value : '';
+      const lines = buildWrappedLines(displayVal, wrapW);
       let out = clearPromptBlock();
       for (let i = 0; i < lines.length; i++) {
         out += i === 0 ? `${prefixText}${lines[i]}` : `\n${lines[i]}`;
@@ -665,7 +693,7 @@ export async function readPromptWithSlashPalette({
       out += '\n';
       process.stdout.write(out);
       cleanup();
-      resolve(value);
+      resolve(collapseToSingleLine(displayVal));
     };
 
     const finishTab = (hit) => {
@@ -728,7 +756,11 @@ export async function readPromptWithSlashPalette({
           out += '\n';
           process.stdout.write(out);
           cleanup();
-          resolve({ __promptWithImages: true, text: buffer, images: [...pendingImages] });
+          resolve({
+            __promptWithImages: true,
+            text: collapseToSingleLine(buffer),
+            images: [...pendingImages],
+          });
         } else if (buffer.trim().length > 0) {
           finish(buffer);
         }
@@ -861,8 +893,10 @@ export async function readPromptWithSlashPalette({
       }
     };
 
-    const insertText = (text) => {
-      const clean = text.replace(/\r?\n/g, ' ');
+    const insertText = (text, allowNewlines = false) => {
+      const clean = allowNewlines
+        ? String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+        : String(text || '').replace(/\r?\n/g, ' ');
       if (!clean) return;
       if (selectedAll) {
         buffer = clean;
@@ -919,6 +953,10 @@ export async function readPromptWithSlashPalette({
         const ch = s[i];
 
         if (ch === '\x1b') {
+          // Shift+Enter (Kitty CSI-u / Windows Terminal / xterm modifyOtherKeys) y Alt+Enter
+          if (s.startsWith('\x1b[13;2u', i)) { insertText('\n', true); i += 7; continue; }
+          if (s.startsWith('\x1b[27;2;13~', i)) { insertText('\n', true); i += 10; continue; }
+          if (s.startsWith('\x1b\r', i) || s.startsWith('\x1b\n', i)) { insertText('\n', true); i += 2; continue; }
           if (s.startsWith('\x1b[A', i)) { handleAction('up'); i += 3; continue; }
           if (s.startsWith('\x1b[B', i)) { handleAction('down'); i += 3; continue; }
           if (s.startsWith('\x1b[C', i)) { handleAction('right'); i += 3; continue; }
@@ -945,7 +983,7 @@ export async function readPromptWithSlashPalette({
             pendingImages.push({ dataUrl: payload.dataUrl, sizeKb: payload.sizeKb });
             renderFrame();
           } else if (payload.kind === 'text' && payload.text) {
-            insertText(payload.text.replace(/\s+$/, ''));
+            insertText(payload.text.replace(/\s+$/, ''), true);
           } else if (payload.kind === 'error') {
             pasteNotice = payload.message;
             renderFrame();
@@ -953,7 +991,8 @@ export async function readPromptWithSlashPalette({
           i += 1;
           continue;
         }
-        if (ch === '\r' || ch === '\n') { handleAction('return'); i += 1; continue; }
+        if (ch === '\n') { insertText('\n', true); i += 1; continue; }
+        if (ch === '\r') { handleAction('return'); i += 1; continue; }
         if (ch === '\t') { handleAction('tab'); i += 1; continue; }
         if (ch === '\x7f' || ch === '\x08') { handleAction('backspace'); i += 1; continue; }
 
