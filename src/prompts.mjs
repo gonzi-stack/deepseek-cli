@@ -57,7 +57,14 @@ const STATIC_TOOL_POLICY = `<tool_policy>
 - Usa read_skill(name) solo cuando la tarea realmente necesite esa skill (un cambio trivial no necesita ninguna).
 - Usa spawn_subagent para exploraciones amplias o lectura de muchos archivos: así mantienes limpio el contexto principal y ahorras miles de tokens.
 - Usa web_search y web_fetch solo cuando necesites documentación actualizada o hechos externos.
-</tool_policy>`;
+</tool_policy>
+
+<long_tasks>
+- Para preguntas simples o tareas triviales (1-2 pasos), NO uses update_tasks (ahorra tokens).
+- Para tareas largas o de varios pasos (3+ pasos), llamá a update_tasks al empezar (en paralelo con tu primera lectura/búsqueda) destacando en requirements los requisitos clave que pidió el usuario y creando un checklist corto en tasks (primer paso en in_progress).
+- Cada vez que completes un paso, actualizá el checklist marcándolo como done y pasando el siguiente a in_progress, siempre en paralelo con tu siguiente tool call para no gastar turnos extra.
+- Antes de responder al usuario al final, marcá todos los pasos completados como done y revisá que no falte ningún requirement del pedido original.
+</long_tasks>`;
 
 const STATIC_TOKEN_DISCIPLINE = `<token_discipline>
 - Mantén tus mensajes cortos y con alto valor técnico.

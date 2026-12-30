@@ -74,6 +74,8 @@ const DICT = {
     statsOutput: 'Output tokens:',
     statsCheckpoints: 'Checkpoints:',
     statsCost: 'Estimated cost:',
+    tasksBoxTitle: (done, total) => `Tasks (${done}/${total})`,
+    tasksReqsLabel: 'Key requirements:',
     cmdDesc: {
       '/new': 'Start a new clean session',
       '/sessions': 'Open saved sessions picker',
@@ -147,6 +149,8 @@ const DICT = {
     statsOutput: 'Tokens salida:',
     statsCheckpoints: 'Checkpoints:',
     statsCost: 'Costo estimado:',
+    tasksBoxTitle: (done, total) => `Tareas largas (${done}/${total})`,
+    tasksReqsLabel: 'Requisitos clave:',
     cmdDesc: {
       '/new': 'Inicia una nueva sesión limpia',
       '/sessions': 'Abre el selector de sesiones guardadas',

@@ -221,6 +221,39 @@ export function printToolCard(name, detail, status = 'running') {
   console.log(`  ${icon} ${C.bold}${C.indigo}${name}${C.reset} ${C.muted}${detail}${C.reset}`);
 }
 
+export function printTaskChecklist(tasks = [], requirements = []) {
+  if (!Array.isArray(tasks) || tasks.length === 0) return;
+  const doneCount = tasks.filter((item) => item.status === 'done').length;
+  const ratio = tasks.length > 0 ? doneCount / tasks.length : 0;
+  const lines = [];
+
+  if (Array.isArray(requirements) && requirements.length > 0) {
+    lines.push(`${C.slate}${t('tasksReqsLabel')}${C.reset}`);
+    for (const req of requirements.slice(0, 6)) {
+      lines.push(`  ${C.cyan}•${C.reset} ${C.muted}${String(req).slice(0, 92)}${C.reset}`);
+    }
+    lines.push('');
+  }
+
+  lines.push(`${renderBar(ratio, 20)} ${C.white}${Math.round(ratio * 100)}%${C.reset} ${C.muted}(${doneCount}/${tasks.length})${C.reset}`);
+
+  for (const item of tasks) {
+    const title = String(item.title || '').slice(0, 84);
+    if (item.status === 'done') {
+      lines.push(`  ${C.emerald}✔${C.reset} ${C.muted}${title}${C.reset}`);
+    } else if (item.status === 'in_progress') {
+      lines.push(`  ${C.cyan}◐${C.reset} ${C.bold}${C.white}${title}${C.reset}`);
+    } else if (item.status === 'failed') {
+      lines.push(`  ${C.rose}✖${C.reset} ${C.rose}${title}${C.reset}`);
+    } else {
+      lines.push(`  ${C.muted}○ ${title}${C.reset}`);
+    }
+  }
+
+  console.log('');
+  box(t('tasksBoxTitle', doneCount, tasks.length), lines, C.indigo);
+}
+
 export function printConversationHistory(messages, model = 'deepseek-flash') {
   const visible = (messages || []).filter((m) => m.role !== 'system');
   if (visible.length === 0) {

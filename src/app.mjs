@@ -30,6 +30,7 @@ import {
   readPromptWithSlashPalette,
   printStatusLine,
   printToolCard,
+  printTaskChecklist,
   printConversationHistory,
   printDiffPreview,
   printInfo,
@@ -149,6 +150,7 @@ export async function runApp(argv = []) {
   const state = {
     sessionId: createSessionId(),
     sessionTitle: null,
+    taskPlan: null,
     messages: [{ role: 'system', content: buildSystemPrompt(cwd, cfg.permissions.mode, cfg.disabledSkills) }],
     totalPromptTokens: 0,
     totalCacheHitTokens: 0,
@@ -180,6 +182,7 @@ export async function runApp(argv = []) {
     saveSession({
       id: state.sessionId,
       title: state.sessionTitle || undefined,
+      taskPlan: state.taskPlan || undefined,
       model: cfg.model,
       cwd,
       updatedAt: new Date().toISOString(),
@@ -345,6 +348,34 @@ export async function runApp(argv = []) {
         }
 
         const preview = parsedArgs.path || parsedArgs.command || parsedArgs.query || parsedArgs.url || parsedArgs.role || '';
+
+        // 0. Herramienta interna en vivo: checklist de tareas largas (sin pedir permisos)
+        if (name === 'update_tasks') {
+          const nextTasks = Array.isArray(parsedArgs.tasks)
+            ? parsedArgs.tasks
+                .filter((item) => item && typeof item.title === 'string')
+                .map((item) => ({
+                  title: item.title.trim(),
+                  status: ['pending', 'in_progress', 'done', 'failed'].includes(item.status)
+                    ? item.status
+                    : 'pending',
+                }))
+            : [];
+          const nextReqs =
+            Array.isArray(parsedArgs.requirements) && parsedArgs.requirements.length > 0
+              ? parsedArgs.requirements.map((r) => String(r).trim()).filter(Boolean)
+              : (state.taskPlan?.requirements || []);
+          state.taskPlan = { requirements: nextReqs, tasks: nextTasks };
+          printTaskChecklist(nextTasks, nextReqs);
+          const doneCount = nextTasks.filter((item) => item.status === 'done').length;
+          state.messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: `Checklist actualizado: ${doneCount}/${nextTasks.length} completadas.`,
+          });
+          continue;
+        }
+
         printToolCard(name, String(preview).slice(0, 72), 'running');
 
         // 1. Evaluar permisos granulares (estilo Claude Code)
@@ -686,6 +717,7 @@ export async function runApp(argv = []) {
   const startNewSession = () => {
     state.sessionId = createSessionId();
     state.sessionTitle = null;
+    state.taskPlan = null;
     state.messages = [{ role: 'system', content: buildSystemPrompt(cwd, cfg.permissions.mode, cfg.disabledSkills) }];
     state.totalPromptTokens = 0;
     state.totalCacheHitTokens = 0;
@@ -713,6 +745,7 @@ export async function runApp(argv = []) {
   const openLoadedSession = (loaded) => {
     state.sessionId = loaded.id;
     state.sessionTitle = loaded.title || null;
+    state.taskPlan = loaded.taskPlan || null;
     if (loaded.cwd && fs.existsSync(loaded.cwd)) {
       cwd = path.resolve(loaded.cwd);
     }

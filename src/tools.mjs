@@ -140,6 +140,39 @@ export const TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'update_tasks',
+      description: 'Crea o actualiza el checklist en vivo de tareas largas (3+ pasos). En la primera llamada destaca los requisitos clave pedidos por el usuario; llámala en paralelo con tus tools reales para ahorrar tokens.',
+      parameters: {
+        type: 'object',
+        properties: {
+          requirements: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Opcional (en la llamada inicial): lista corta de requisitos clave pedidos por el usuario.',
+          },
+          tasks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string', description: 'Título corto (3-7 palabras).' },
+                status: {
+                  type: 'string',
+                  enum: ['pending', 'in_progress', 'done', 'failed'],
+                },
+              },
+              required: ['title', 'status'],
+            },
+            description: 'Lista completa ordenada de pasos (2 a 10).',
+          },
+        },
+        required: ['tasks'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'spawn_subagent',
       description: 'Lanza un subagente DeepSeek aislado de solo lectura para investigar código o la web sin llenar el contexto principal. Devuelve un resumen conciso.',
       parameters: {

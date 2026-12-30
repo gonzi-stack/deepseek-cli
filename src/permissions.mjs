@@ -13,6 +13,7 @@ export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'bypassPermis
 export const READ_ONLY_TOOLS = new Set([
   'read_file',
   'read_skill',
+  'update_tasks',
   'list_dir',
   'search_text',
   'web_search',
