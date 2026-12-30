@@ -48,13 +48,18 @@ function buildSystemPrompt(cwd, permissionMode = 'default', disabledSkills = [])
   return buildAgentSystemPrompt({ cwd, permissionMode, disabledSkills });
 }
 
+export function isYesResponse(text) {
+  return /^(s|si|sí|y|yes)$/i.test(String(text || '').trim());
+}
+
 function parseArgs(argv) {
-  const opts = { model: null, prompt: null, help: false, version: false };
+  const opts = { model: null, prompt: null, help: false, version: false, yes: false };
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') opts.help = true;
     else if (a === '-v' || a === '--version') opts.version = true;
+    else if (a === '--yes' || a === '-y') opts.yes = true;
     else if ((a === '-m' || a === '--model') && argv[i + 1]) opts.model = argv[++i];
     else if ((a === '-p' || a === '--prompt') && argv[i + 1]) opts.prompt = argv[++i];
     else rest.push(a);
@@ -329,6 +334,10 @@ export async function runApp(argv = []) {
       const spinner = createMascotSpinner(t('thinkingLabel', cfg.model));
       spinner.start();
 
+      const turnAbort = new AbortController();
+      const onSigint = () => turnAbort.abort(new Error('Cancelled by user'));
+      process.once('SIGINT', onSigint);
+
       let printedHeader = false;
       let printedReasoningHeader = false;
       let response;
@@ -341,6 +350,7 @@ export async function runApp(argv = []) {
           messages: optimized.messages,
           tools: TOOL_DEFINITIONS,
           reasoningEffort: activeEffort,
+          signal: turnAbort.signal,
           onReasoning: (chunk) => {
             spinner.stop();
             if (!printedReasoningHeader) {
@@ -363,6 +373,10 @@ export async function runApp(argv = []) {
         });
       } catch (err) {
         spinner.stop();
+        if (turnAbort.signal.aborted || err?.name === 'AbortError') {
+          printWarn(getLanguage() === 'es' ? 'Respuesta cancelada (Ctrl+C).' : 'Response cancelled (Ctrl+C).');
+          return lastAssistantContent;
+        }
         // Recovery automático si hay overflow de contexto
         if (err.isContextOverflow && cfg.compaction.auto) {
           printWarn('Límite de contexto alcanzado. Compactando y reintentando...');
@@ -371,6 +385,8 @@ export async function runApp(argv = []) {
         }
         printError(err?.message || String(err));
         return;
+      } finally {
+        process.off('SIGINT', onSigint);
       }
 
       spinner.stop();
@@ -463,29 +479,38 @@ export async function runApp(argv = []) {
           printDiffPreview(parsedArgs.target, parsedArgs.replacement);
         }
 
-        // 2. Pedir confirmación interactiva si aplica
-        if (permCheck.decision === 'ask' && !cfg.autoApproveTools && rl) {
+        // 2. Pedir confirmación interactiva si aplica (o bloquear en modo one-shot sin --yes)
+        if (permCheck.decision === 'ask' && !cfg.autoApproveTools && !args.yes) {
           const isEs = getLanguage() === 'es';
+          if (!rl) {
+            printToolCard(name, isEs ? 'bloqueado en modo one-shot (usa --yes o regla allow)' : 'blocked in one-shot mode (use --yes or allow rule)', 'err');
+            state.messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: 'Permiso denegado: el modo no interactivo (-p) requiere --yes o una regla allow explícita.',
+            });
+            continue;
+          }
           const qText = isEs
             ? `    ${C.amber}¿Permitir ${name}? [s] sí / [a] siempre esta tool / [t] SÍ A TODO / [n] no: ${C.reset}`
             : `    ${C.amber}Allow ${name}? [y] yes / [a] always allow this tool / [t] YES TO ALL / [n] no: ${C.reset}`;
           const ans = await askQuestion(rl, qText);
           const norm = ans.trim().toLowerCase();
           if (norm === 't' || norm === 'todo' || norm === 'all' || norm === 'si a todo' || norm === 'sí a todo' || norm === 'yes to all') {
+            // Solo en memoria para la sesión actual (NO persistir bypassPermissions en disco)
             cfg.permissions.mode = 'bypassPermissions';
-            saveConfig(cfg);
             refreshSystemPrompt();
             printSuccess(
               isEs
-                ? 'Modo SÍ A TODO activado (bypassPermissions). Usa /permissions default para volver a preguntar.'
-                : 'YES TO ALL enabled (bypassPermissions). Use /permissions default to ask again.'
+                ? 'Modo SÍ A TODO activado SOLO para esta sesión (bypassPermissions). Usa /permissions default para volver a preguntar.'
+                : 'YES TO ALL enabled for THIS session only (bypassPermissions). Use /permissions default to ask again.'
             );
           } else if (norm === 'a' || norm === 'siempre' || norm === 'always') {
             const added = addAllowRule(cfg.permissions, name, parsedArgs);
             cfg.permissions = added.perms;
             saveConfig(cfg);
             printInfo(isEs ? `Regla añadida: "${added.rule}"` : `Rule added: "${added.rule}"`);
-          } else if (!/^s|si|sí|y|yes$/.test(norm)) {
+          } else if (!isYesResponse(norm)) {
             state.messages.push({
               role: 'tool',
               tool_call_id: tc.id,
@@ -578,7 +603,7 @@ export async function runApp(argv = []) {
             `    ${C.cyan}${isEs ? '¿Continuar con 25 pasos más? [S/n]:' : 'Continue for 25 more steps? [Y/n]:'}${C.reset} `
           );
           const norm = ans.trim().toLowerCase();
-          if (norm === '' || /^s|si|sí|y|yes$/.test(norm)) {
+          if (norm === '' || isYesResponse(norm)) {
             stepLimit += 25;
             printInfo(isEs ? `Continuando (nuevo límite: ${stepLimit} pasos)...` : `Continuing (new limit: ${stepLimit} steps)...`);
           } else {
@@ -1009,7 +1034,7 @@ export async function runApp(argv = []) {
               rl,
               `    ${C.amber}La carpeta no existe. ¿Crearla en "${resolved}"? [s/N]: ${C.reset}`
             );
-            if (!/^s|si|sí|y|yes$/i.test(createAns.trim())) {
+            if (!isYesResponse(createAns)) {
               printInfo('Operación cancelada.');
               continue;
             }
@@ -1479,7 +1504,7 @@ export async function runApp(argv = []) {
             rl,
             `\n${C.amber}${isEs ? `¿Eliminar tu skill "${found.name}"? [s/N]:` : `Delete your skill "${found.name}"? [y/N]:`}${C.reset} `
           );
-          if (!/^s|si|sí|y|yes$/i.test(ans.trim())) {
+          if (!isYesResponse(ans)) {
             printInfo(t('cancelMsg'));
             continue;
           }

@@ -31,6 +31,10 @@ export const DEFAULT_PERMISSIONS = {
     'run_command:rm -rf /',
     'run_command:format ',
     'run_command:shutdown ',
+    'run_command:mkfs',
+    'run_command:dd if=',
+    'run_command:rd /s /q',
+    'run_command:remove-item -recurse -force',
   ],
 };
 
@@ -86,6 +90,56 @@ function matchesDenyCommandRule(rulePattern, rawCommand) {
   return false;
 }
 
+function matchesAllowSegment(pattern, segment) {
+  const normSeg = String(segment || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const normPattern = String(pattern || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!normSeg || !normPattern) return false;
+  if (isInlineEvalCommand(normPattern)) {
+    return normSeg === normPattern;
+  }
+  return normSeg === normPattern || normSeg.startsWith(`${normPattern} `);
+}
+
+function isCommandAllowedByRules(allowList, rawCommand) {
+  const raw = String(rawCommand || '').trim();
+  if (!raw) return null;
+  const fullNorm = raw.replace(/\s+/g, ' ').toLowerCase();
+
+  // Regla global run_command o match exacto del comando completo
+  for (const rule of allowList) {
+    if (!rule || typeof rule !== 'string') continue;
+    const trimmed = rule.trim();
+    if (trimmed === 'run_command') return trimmed;
+    if (trimmed.startsWith('run_command:')) {
+      const pattern = trimmed.slice('run_command:'.length).trim();
+      if (pattern && fullNorm === pattern.replace(/\s+/g, ' ').toLowerCase()) {
+        return trimmed;
+      }
+    }
+  }
+
+  // Si contiene comentarios shell (#) fuera de comillas simples/dobles, no auto-aprobar por prefijo
+  if (/(^|\s)#/.test(raw)) return null;
+
+  const segments = raw.split(/&&|\|\||[;|\r\n]/).map((s) => s.trim()).filter(Boolean);
+  if (segments.length === 0) return null;
+
+  const rulePatterns = allowList
+    .filter((r) => typeof r === 'string' && r.trim().startsWith('run_command:'))
+    .map((r) => ({ rule: r.trim(), pattern: r.trim().slice('run_command:'.length).trim() }))
+    .filter((r) => r.pattern.length > 0);
+
+  if (rulePatterns.length === 0) return null;
+
+  let matchedRule = null;
+  for (const seg of segments) {
+    const found = rulePatterns.find((rp) => matchesAllowSegment(rp.pattern, seg));
+    if (!found) return null;
+    matchedRule = found.rule;
+  }
+  return matchedRule;
+}
+
 function matchesRule(rule, toolName, args, isDeny = false) {
   if (!rule || typeof rule !== 'string') return false;
   const trimmed = rule.trim();
@@ -97,13 +151,7 @@ function matchesRule(rule, toolName, args, isDeny = false) {
       if (isDeny) {
         return matchesDenyCommandRule(pattern, args.command);
       }
-      const normCmd = String(args.command).trim().replace(/\s+/g, ' ').toLowerCase();
-      const normPattern = pattern.replace(/\s+/g, ' ').toLowerCase();
-      // Si la regla es un comando inline completo (> 2 palabras o flag inline), exigir match exacto
-      if (isInlineEvalCommand(normPattern)) {
-        return normCmd === normPattern;
-      }
-      return normCmd.includes(normPattern);
+      return isCommandAllowedByRules([trimmed], args.command) !== null;
     }
     const haystack = String(args?.command || args?.path || args?.url || args?.query || '').toLowerCase();
     return haystack.includes(pattern.toLowerCase());
@@ -149,9 +197,16 @@ export function evaluatePermission(toolName, args, perms = DEFAULT_PERMISSIONS) 
   }
 
   // 3. Reglas allow explícitas del usuario
-  for (const rule of allowList) {
-    if (matchesRule(rule, toolName, args)) {
-      return { decision: 'allow', reason: `Permitido por regla "${rule}"` };
+  if (toolName === 'run_command' && args?.command) {
+    const allowedRule = isCommandAllowedByRules(allowList, args.command);
+    if (allowedRule) {
+      return { decision: 'allow', reason: `Permitido por regla "${allowedRule}"` };
+    }
+  } else {
+    for (const rule of allowList) {
+      if (matchesRule(rule, toolName, args)) {
+        return { decision: 'allow', reason: `Permitido por regla "${rule}"` };
+      }
     }
   }
 

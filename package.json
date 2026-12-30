@@ -18,6 +18,7 @@
   ],
   "scripts": {
     "start": "node ./bin/ds.mjs",
+    "test": "node --test",
     "check": "node --check ./bin/ds.mjs && node --check ./src/gatito.mjs && node --check ./src/i18n.mjs && node --check ./src/config.mjs && node --check ./src/auth.mjs && node --check ./src/models.mjs && node --check ./src/permissions.mjs && node --check ./src/memory.mjs && node --check ./src/skills.mjs && node --check ./src/prompts.mjs && node --check ./src/checkpoints.mjs && node --check ./src/subagent.mjs && node --check ./src/tokens.mjs && node --check ./src/compactor.mjs && node --check ./src/client.mjs && node --check ./src/tools.mjs && node --check ./src/tui.mjs && node --check ./src/session.mjs && node --check ./src/app.mjs"
   },
   "engines": {

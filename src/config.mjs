@@ -138,5 +138,8 @@ export function saveConfig(cfg) {
     compaction: cfg.compaction,
     tokenSaver: cfg.tokenSaver,
   };
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(toWrite, null, 2), 'utf8');
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(toWrite, null, 2), { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(CONFIG_FILE, 0o600); } catch {}
+  }
 }

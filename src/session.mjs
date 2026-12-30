@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { SESSIONS_DIR, ensureDirs } from './config.mjs';
 import { completeOnce } from './client.mjs';
 
 export function createSessionId() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
-  return `ds-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const suffix = randomBytes(2).toString('hex');
+  return `ds-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${suffix}`;
 }
 
 export function saveSession(session) {

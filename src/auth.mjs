@@ -26,7 +26,10 @@ export function loadAuth() {
 
 export function saveAuth(auth) {
   ensureDirs();
-  fs.writeFileSync(AUTH_FILE, JSON.stringify(auth, null, 2), 'utf8');
+  fs.writeFileSync(AUTH_FILE, JSON.stringify(auth, null, 2), { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(AUTH_FILE, 0o600); } catch {}
+  }
 }
 
 export function clearAuth() {

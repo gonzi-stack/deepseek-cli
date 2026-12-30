@@ -6,6 +6,43 @@ import { buildAuthHeaders } from './auth.mjs';
  * Soporta inicio de sesión con cuenta (x-dsh-auth-token) o API Key (Bearer),
  * reasoning_content (DeepSeek Reasoner), tool_calls y métricas de Prompt Cache.
  */
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+
+function sanitizeMessagesForApi(messages) {
+  if (!Array.isArray(messages)) return [];
+  return messages.map((msg) => {
+    const clean = {};
+    for (const [key, val] of Object.entries(msg || {})) {
+      if (key.startsWith('_')) continue;
+      clean[key] = val;
+    }
+    // Si es un assistant con tool_calls, asegurar que reasoning_content exista como string
+    if (clean.role === 'assistant' && Array.isArray(clean.tool_calls) && clean.tool_calls.length > 0) {
+      if (typeof clean.reasoning_content !== 'string') {
+        clean.reasoning_content = '';
+      }
+    }
+    return clean;
+  });
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason || new Error('AbortError'));
+    const timer = setTimeout(resolve, ms);
+    if (signal) {
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(signal.reason || new Error('AbortError'));
+        },
+        { once: true }
+      );
+    }
+  });
+}
+
 export async function streamChatCompletion({
   apiKey,
   auth,
@@ -33,7 +70,7 @@ export async function streamChatCompletion({
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
   const payload = {
     model: modelInfo.id,
-    messages,
+    messages: sanitizeMessagesForApi(messages),
     stream: true,
     stream_options: { include_usage: true },
   };
@@ -52,15 +89,25 @@ export async function streamChatCompletion({
     payload.max_tokens = Math.min(maxTokens, modelInfo.maxOutputTokens);
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders,
-    },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const MAX_RETRIES = 2;
+  let res;
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+
+    if (res.ok || !RETRYABLE_STATUSES.has(res.status) || attempt === MAX_RETRIES || signal?.aborted) {
+      break;
+    }
+    const backoffMs = 600 * Math.pow(2, attempt);
+    await sleep(backoffMs, signal);
+  }
 
   if (!res.ok) {
     const bodyText = await res.text().catch(() => '');

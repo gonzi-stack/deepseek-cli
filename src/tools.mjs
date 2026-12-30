@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import dns from 'node:dns';
+import net from 'node:net';
 import path from 'node:path';
 import { exec } from 'node:child_process';
 import { truncateToolOutput } from './tokens.mjs';
@@ -47,6 +49,7 @@ export const TOOL_DEFINITIONS = [
           path: { type: 'string', description: 'Ruta del archivo.' },
           target: { type: 'string', description: 'Texto exacto a reemplazar.' },
           replacement: { type: 'string', description: 'Nuevo texto.' },
+          replace_all: { type: 'boolean', description: 'Reemplazar todas las ocurrencias exactas (por defecto false).' },
         },
         required: ['path', 'target', 'replacement'],
       },
@@ -73,8 +76,12 @@ export const TOOL_DEFINITIONS = [
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Texto o subcadena a buscar.' },
+          query: { type: 'string', description: 'Texto o expresión regular a buscar.' },
           path: { type: 'string', description: 'Directorio base (por defecto ".").' },
+          regex: { type: 'boolean', description: 'Interpretar query como expresión regular (por defecto false).' },
+          caseSensitive: { type: 'boolean', description: 'Sensible a mayúsculas/minúsculas (por defecto false).' },
+          ext: { type: 'string', description: 'Filtrar por extensión (ej. ".mjs", ".py").' },
+          maxPerFile: { type: 'number', description: 'Máximo de coincidencias por archivo (por defecto 10).' },
         },
         required: ['query'],
       },
@@ -259,41 +266,163 @@ async function runWebSearch(query, maxResults = 5) {
   return { ok: true, output: results.join('\n\n') };
 }
 
-async function runWebFetch(rawUrl, maxOutputChars = 6000) {
+function isBlockedIp(ip) {
+  if (!ip) return true;
+  let normalized = String(ip).trim().toLowerCase();
+  // Desenvolver IPv4-mapped IPv6 (ej. ::ffff:127.0.0.1)
+  if (normalized.startsWith('::ffff:')) {
+    normalized = normalized.slice(7);
+  }
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0) return true;                          // 0.0.0.0/8
+    if (a === 10) return true;                         // 10.0.0.0/8
+    if (a === 127) return true;                        // 127.0.0.0/8
+    if (a === 169 && b === 254) return true;           // 169.254.0.0/16 (cloud metadata)
+    if (a === 172 && b >= 16 && b <= 31) return true;  // 172.16.0.0/12
+    if (a === 192 && b === 168) return true;           // 192.168.0.0/16
+    return false;
+  }
+  if (version === 6) {
+    if (normalized === '::1' || normalized === '::') return true;
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // fc00::/7
+    if (/^fe[89ab]/.test(normalized)) return true;                              // fe80::/10
+    return false;
+  }
+  return false;
+}
+
+export async function validateSafeUrl(rawUrl, { resolveDns = true } = {}) {
   let parsed;
   try {
     parsed = new URL(String(rawUrl || ''));
   } catch {
-    return { ok: false, output: `URL inválida: ${rawUrl}` };
+    return { ok: false, error: `URL inválida: ${rawUrl}` };
   }
   if (!['http:', 'https:'].includes(parsed.protocol)) {
-    return { ok: false, output: `Solo se permiten URLs http/https: ${rawUrl}` };
+    return { ok: false, error: `Solo se permiten URLs http/https: ${rawUrl}` };
   }
-  const res = await fetch(parsed.href, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; DeepSeekCLI/1.0)',
-      Accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
-    },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) {
-    return { ok: false, output: `Error al descargar ${parsed.href} (HTTP ${res.status}).` };
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.localhost')) {
+    return { ok: false, error: `Host bloqueado por protección SSRF: ${parsed.hostname}` };
   }
-  const ct = (res.headers.get('content-type') || '').toLowerCase();
-  const body = await res.text();
-  const text = ct.includes('html') ? stripHtmlToText(body) : body.trim();
-  const header = `URL: ${parsed.href} (${res.status})\n\n`;
-  return { ok: true, output: truncateToolOutput(header + text, maxOutputChars).text };
+  if (net.isIP(host) && isBlockedIp(host)) {
+    return { ok: false, error: `IP privada/reservada bloqueada por protección SSRF: ${host}` };
+  }
+  if (resolveDns && !net.isIP(host)) {
+    try {
+      const addrs = await dns.promises.lookup(host, { all: true });
+      for (const entry of addrs) {
+        if (isBlockedIp(entry.address)) {
+          return { ok: false, error: `Host "${host}" resuelve a IP privada/bloqueada (${entry.address}).` };
+        }
+      }
+    } catch {
+      return { ok: false, error: `No se pudo resolver el host: ${host}` };
+    }
+  }
+  return { ok: true, url: parsed };
+}
+
+export async function runWebFetch(rawUrl, maxOutputChars = 6000, { maxRedirects = 5 } = {}) {
+  let currentUrl = rawUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const check = await validateSafeUrl(currentUrl, { resolveDns: true });
+    if (!check.ok) {
+      return { ok: false, output: check.error };
+    }
+    const res = await fetch(check.url.href, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; DeepSeekCLI/1.0)',
+        Accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.8',
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) {
+        return { ok: false, output: `Redirección sin cabecera Location (${res.status}).` };
+      }
+      currentUrl = new URL(loc, check.url).href;
+      continue;
+    }
+
+    if (!res.ok) {
+      return { ok: false, output: `Error al descargar ${check.url.href} (HTTP ${res.status}).` };
+    }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const body = await res.text();
+    const text = ct.includes('html') ? stripHtmlToText(body) : body.trim();
+    const header = `URL: ${check.url.href} (${res.status})\n\n`;
+    return { ok: true, output: truncateToolOutput(header + text, maxOutputChars).text };
+  }
+  return { ok: false, output: `Demasiadas redirecciones al descargar ${rawUrl}.` };
 }
 
 const IGNORE_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.venv', '__pycache__']);
 
-function resolvePath(cwd, p) {
-  return path.isAbsolute(p) ? p : path.resolve(cwd, p || '.');
+function realpathNearest(targetPath) {
+  let cur = targetPath;
+  const tail = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  try {
+    const realBase = fs.realpathSync(cur);
+    return path.join(realBase, ...tail);
+  } catch {
+    return path.resolve(targetPath);
+  }
 }
 
-function searchRecursive(dir, query, results, limit = 50) {
+export function resolveSafePath(cwd, p) {
+  const realCwd = fs.realpathSync(path.resolve(cwd));
+  const candidate = path.isAbsolute(p || '.')
+    ? path.resolve(p)
+    : path.resolve(cwd, p || '.');
+  const realTarget = realpathNearest(candidate);
+  const rel = path.relative(realCwd, realTarget);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`Acceso denegado fuera del workspace (${realCwd}): ${p}`);
+  }
+  return realTarget;
+}
+
+function findClosestLines(content, target, count = 3) {
+  const targetFirst = String(target || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean) || '';
+  if (!targetFirst) return [];
+  const tTokens = new Set(targetFirst.toLowerCase().split(/[^a-z0-9_]+/).filter((t) => t.length >= 2));
+  const lines = content.split(/\r?\n/);
+  const scored = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    let score = 0;
+    const low = trimmed.toLowerCase();
+    if (low.includes(targetFirst.toLowerCase())) score += 10;
+    const lTokens = low.split(/[^a-z0-9_]+/).filter((t) => t.length >= 2);
+    for (const tok of lTokens) {
+      if (tTokens.has(tok)) score += 1;
+    }
+    if (score > 0) scored.push({ line: i + 1, text: trimmed.slice(0, 120), score });
+  }
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, count);
+}
+
+function searchRecursive(dir, matcher, results, { limit = 50, ext = '', maxPerFile = 10 } = {}) {
   if (results.length >= limit) return;
   let entries;
   try {
@@ -301,23 +430,26 @@ function searchRecursive(dir, query, results, limit = 50) {
   } catch {
     return;
   }
-  const needle = query.toLowerCase();
+  const normalizedExt = ext ? (ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`) : '';
   for (const entry of entries) {
     if (results.length >= limit) return;
     if (entry.isDirectory()) {
       if (IGNORE_DIRS.has(entry.name)) continue;
-      searchRecursive(path.join(dir, entry.name), query, results, limit);
+      searchRecursive(path.join(dir, entry.name), matcher, results, { limit, ext: normalizedExt, maxPerFile });
     } else if (entry.isFile()) {
+      if (normalizedExt && path.extname(entry.name).toLowerCase() !== normalizedExt) continue;
       const full = path.join(dir, entry.name);
       try {
         const stat = fs.statSync(full);
         if (stat.size > 512 * 1024) continue;
         const text = fs.readFileSync(full, 'utf8');
         const lines = text.split(/\r?\n/);
+        let fileHits = 0;
         for (let i = 0; i < lines.length; i++) {
-          if (lines[i].toLowerCase().includes(needle)) {
+          if (matcher(lines[i])) {
             results.push(`${full}:${i + 1}: ${lines[i].trim().slice(0, 140)}`);
-            if (results.length >= limit) return;
+            fileHits++;
+            if (results.length >= limit || fileHits >= maxPerFile) break;
           }
         }
       } catch {
@@ -330,7 +462,7 @@ function searchRecursive(dir, query, results, limit = 50) {
 export async function executeTool(name, args, cwd, maxOutputChars = 6000, disabledSkills = []) {
   try {
     if (name === 'read_file') {
-      const full = resolvePath(cwd, args.path);
+      const full = resolveSafePath(cwd, args.path);
       if (!fs.existsSync(full)) return { ok: false, output: `Archivo no encontrado: ${full}` };
       const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
       const start = Math.max(1, Number(args.startLine) || 1);
@@ -344,27 +476,62 @@ export async function executeTool(name, args, cwd, maxOutputChars = 6000, disabl
     }
 
     if (name === 'write_file') {
-      const full = resolvePath(cwd, args.path);
+      const full = resolveSafePath(cwd, args.path);
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, String(args.content ?? ''), 'utf8');
       return { ok: true, output: `Archivo escrito correctamente: ${full} (${String(args.content ?? '').length} chars)` };
     }
 
     if (name === 'edit_file') {
-      const full = resolvePath(cwd, args.path);
+      const full = resolveSafePath(cwd, args.path);
       if (!fs.existsSync(full)) return { ok: false, output: `Archivo no encontrado: ${full}` };
       const content = fs.readFileSync(full, 'utf8');
       const target = String(args.target ?? '');
-      if (!content.includes(target)) {
-        return { ok: false, output: `No se encontró el texto exacto (target) en ${full}.` };
+      const replacement = String(args.replacement ?? '');
+      const replaceAll = Boolean(args.replace_all);
+
+      if (!target) {
+        return { ok: false, output: 'El campo target no puede estar vacío.' };
       }
-      const updated = content.replace(target, String(args.replacement ?? ''));
+
+      // Contar ocurrencias exactas sin regex
+      let occurrences = 0;
+      let searchFrom = 0;
+      while (true) {
+        const idx = content.indexOf(target, searchFrom);
+        if (idx === -1) break;
+        occurrences++;
+        searchFrom = idx + target.length;
+      }
+
+      if (occurrences === 0) {
+        const suggestions = findClosestLines(content, target, 3);
+        const hint = suggestions.length > 0
+          ? `\nLíneas similares:\n${suggestions.map((s) => `  ${s.line}: ${s.text}`).join('\n')}`
+          : '';
+        return { ok: false, output: `No se encontró el texto exacto (target) en ${full}.${hint}` };
+      }
+
+      if (occurrences > 1 && !replaceAll) {
+        return {
+          ok: false,
+          output: `Se encontraron ${occurrences} ocurrencias exactas de target en ${full}. Agrega más contexto o usa replace_all: true.`,
+        };
+      }
+
+      // Usar función replacer para preservar literalmente $&, $`, $' y $$
+      const updated = replaceAll
+        ? content.replaceAll(target, () => replacement)
+        : content.replace(target, () => replacement);
       fs.writeFileSync(full, updated, 'utf8');
-      return { ok: true, output: `Archivo editado correctamente: ${full}` };
+      return {
+        ok: true,
+        output: `Archivo editado correctamente: ${full} (${replaceAll ? occurrences : 1} reemplazo${replaceAll && occurrences > 1 ? 's' : ''})`,
+      };
     }
 
     if (name === 'list_dir') {
-      const full = resolvePath(cwd, args.path || '.');
+      const full = resolveSafePath(cwd, args.path || '.');
       if (!fs.existsSync(full)) return { ok: false, output: `Directorio no encontrado: ${full}` };
       const entries = fs.readdirSync(full, { withFileTypes: true });
       const lines = entries.map((e) => (e.isDirectory() ? `[DIR]  ${e.name}` : `[FILE] ${e.name}`));
@@ -372,9 +539,26 @@ export async function executeTool(name, args, cwd, maxOutputChars = 6000, disabl
     }
 
     if (name === 'search_text') {
-      const base = resolvePath(cwd, args.path || '.');
+      const base = resolveSafePath(cwd, args.path || '.');
+      const rawQuery = String(args.query || '');
+      const caseSensitive = Boolean(args.caseSensitive);
+      const useRegex = Boolean(args.regex);
+      const maxPerFile = Math.max(1, Math.min(50, Number(args.maxPerFile) || 10));
+      let matcher;
+      if (useRegex) {
+        let re;
+        try {
+          re = new RegExp(rawQuery, caseSensitive ? '' : 'i');
+        } catch (err) {
+          return { ok: false, output: `Regex inválida "${rawQuery}": ${err?.message || err}` };
+        }
+        matcher = (line) => re.test(line);
+      } else {
+        const needle = caseSensitive ? rawQuery : rawQuery.toLowerCase();
+        matcher = (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle);
+      }
       const results = [];
-      searchRecursive(base, String(args.query || ''), results, 50);
+      searchRecursive(base, matcher, results, { limit: 50, ext: args.ext || '', maxPerFile });
       return {
         ok: true,
         output: results.length > 0 ? results.join('\n') : `Sin coincidencias para "${args.query}"`,
