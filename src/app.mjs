@@ -178,13 +178,17 @@ export async function runApp(argv = []) {
     return Math.round((state.totalCacheHitTokens / state.totalPromptTokens) * 100);
   };
 
+  const getTempPlanPath = (id) => path.join(PLANS_DIR, `${id}.json`);
+
+  const hasActiveTasks = (plan) =>
+    Array.isArray(plan?.tasks) &&
+    plan.tasks.some((item) => item.status === 'pending' || item.status === 'in_progress');
+
   const syncTempPlanFile = () => {
     try {
       ensureDirs();
-      const planFile = path.join(PLANS_DIR, `${state.sessionId}.json`);
-      const tasks = state.taskPlan?.tasks || [];
-      const hasPending = tasks.some((item) => item.status !== 'done');
-      if (tasks.length === 0 || !hasPending) {
+      const planFile = getTempPlanPath(state.sessionId);
+      if (!hasActiveTasks(state.taskPlan)) {
         if (fs.existsSync(planFile)) fs.unlinkSync(planFile);
       } else {
         fs.writeFileSync(planFile, JSON.stringify(state.taskPlan, null, 2), 'utf8');
@@ -194,11 +198,31 @@ export async function runApp(argv = []) {
     }
   };
 
+  const loadTempPlanFile = (id) => {
+    try {
+      const planFile = getTempPlanPath(id);
+      if (!fs.existsSync(planFile)) return null;
+      const parsed = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+      if (parsed && Array.isArray(parsed.tasks)) return parsed;
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const deleteTempPlanFile = (id) => {
+    try {
+      const planFile = getTempPlanPath(id);
+      if (fs.existsSync(planFile)) fs.unlinkSync(planFile);
+    } catch {
+      // Ignorar errores de limpieza
+    }
+  };
+
   const formatActivePlanNote = (plan) => {
-    const tasks = plan?.tasks || [];
-    if (tasks.length === 0 || tasks.every((item) => item.status === 'done')) return '';
-    const reqs = (plan.requirements || []).slice(0, 6).map((r) => `- ${r}`).join('\n');
-    const list = tasks.map((item) => `[${item.status}] ${item.title}`).join('\n');
+    if (!hasActiveTasks(plan)) return '';
+    const reqs = (plan.requirements || []).map((r) => `- ${r}`).join('\n');
+    const list = plan.tasks.map((item) => `[${item.status}] ${item.title}`).join('\n');
     return `<active_plan>\n${reqs ? `Requisitos:\n${reqs}\n` : ''}Pasos:\n${list}\n</active_plan>`;
   };
 
@@ -242,15 +266,24 @@ export async function runApp(argv = []) {
         printInfo('Aún no hay suficientes mensajes antiguos para compactar.');
         return false;
       }
-      state.messages = res.messages;
-      // Si hay un plan temporal incompleto, reinyectarlo de forma compacta tras compactar
-      // para que el modelo no pierda el checklist ni gaste tokens replanificando.
+      state.messages = res.messages.filter((m) => !m._isActivePlanNote);
+      // Si hay un plan temporal incompleto, reinyectarlo después del último resumen
+      // de compactación (sin romper pares assistant/tool) y con flag propio para evitar duplicados.
       const planNote = formatActivePlanNote(state.taskPlan);
       if (planNote) {
-        state.messages.splice(Math.min(2, state.messages.length), 0, {
+        let insertIdx = 0;
+        for (let i = 0; i < state.messages.length; i++) {
+          if (state.messages[i].role === 'system' || state.messages[i]._isCompactionSummary) {
+            insertIdx = i + 1;
+          }
+        }
+        while (insertIdx < state.messages.length && state.messages[insertIdx].role === 'tool') {
+          insertIdx++;
+        }
+        state.messages.splice(insertIdx, 0, {
           role: 'user',
           content: planNote,
-          _isCompactionSummary: true,
+          _isActivePlanNote: true,
         });
       }
       state.compactionSavedTokens += res.savedTokens || 0;
@@ -749,7 +782,10 @@ export async function runApp(argv = []) {
     }
   }
 
-  const startNewSession = () => {
+  const startNewSession = (clearOldPlan = false) => {
+    if (clearOldPlan && state.sessionId) {
+      deleteTempPlanFile(state.sessionId);
+    }
     state.sessionId = createSessionId();
     state.sessionTitle = null;
     state.taskPlan = null;
@@ -780,7 +816,7 @@ export async function runApp(argv = []) {
   const openLoadedSession = (loaded) => {
     state.sessionId = loaded.id;
     state.sessionTitle = loaded.title || null;
-    state.taskPlan = loaded.taskPlan || null;
+    state.taskPlan = loadTempPlanFile(loaded.id) || loaded.taskPlan || null;
     if (loaded.cwd && fs.existsSync(loaded.cwd)) {
       cwd = path.resolve(loaded.cwd);
     }
@@ -954,7 +990,7 @@ export async function runApp(argv = []) {
       }
 
       if (cmd === '/clear' || cmd === '/new') {
-        startNewSession();
+        startNewSession(cmd === '/clear');
         continue;
       }
 
