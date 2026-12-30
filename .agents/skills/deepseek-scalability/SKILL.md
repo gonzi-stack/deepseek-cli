@@ -5,7 +5,7 @@ description: Auditoría de escalabilidad, complejidad Big O y comportamiento baj
 
 # Escalabilidad y Big O
 
-Diseñá proporcional al objetivo real (100, 10k o 1M usuarios). No agregues microservicios, Redis, sharding ni colas en un MVP que no los necesita.
+Diseñá proporcional al objetivo real (100, 10k o 1M usuarios). Si el usuario no indicó el volumen objetivo, declará explícitamente el supuesto (ej. "asumo uso local / pocos miles de registros") antes de auditar. No agregues microservicios, Redis, sharding ni colas en un MVP que no los necesita.
 
 1. **Separar Big O de concurrencia.** Big O mide cómo crece tiempo/memoria según los datos (`n`), no usuarios por segundo. Revisá los dos planos por separado.
 2. **Complejidad en rutas calientes.** Buscá `O(n²)` ocultos (`includes`/`find`/`filter` dentro de bucles), lecturas completas en memoria y estructuras globales sin límite de tamaño o TTL. Preferí `Map`/`Set` (`O(1)`) e índices (`O(log n)`).
