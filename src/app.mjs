@@ -232,14 +232,16 @@ export async function runApp(argv = []) {
     }
   };
 
-  const runAgentTurn = async (userText, rl, maxSteps = 12, effortOverride = null) => {
+  const runAgentTurn = async (userText, rl, maxSteps = 25, effortOverride = null, isGoalRound = false) => {
     state.messages.push({ role: 'user', content: userText });
 
     const modelInfo = getModelInfo(cfg.model);
     const activeEffort = effortOverride || cfg.reasoningEffort || 'low';
     let lastAssistantContent = '';
+    let finishedNaturally = false;
+    let stepLimit = maxSteps;
 
-    for (let step = 0; step < maxSteps; step++) {
+    for (let step = 0; step < stepLimit; step++) {
       // Preflight auto-compaction (estilo OpenCode)
       if (shouldCompact(state.messages, cfg.compaction, modelInfo.contextWindow)) {
         const threshold = getCompactionThreshold(cfg.compaction, modelInfo.contextWindow);
@@ -328,6 +330,7 @@ export async function runApp(argv = []) {
       state.messages.push(assistantMsg);
 
       if (response.toolCalls.length === 0) {
+        finishedNaturally = true;
         break;
       }
 
@@ -456,6 +459,34 @@ export async function runApp(argv = []) {
           content: res.output,
         });
       }
+
+      // Si se alcanzó el límite de pasos en medio de la tarea, avisar siempre
+      // y permitir continuar sin gastar un mensaje manual.
+      if (step + 1 >= stepLimit && !finishedNaturally) {
+        const isEs = getLanguage() === 'es';
+        printWarn(
+          isEs
+            ? `Límite de ${stepLimit} pasos alcanzado. La tarea NO ha terminado todavía.`
+            : `Reached the ${stepLimit}-step limit. The task is NOT finished yet.`
+        );
+        if (rl && !isGoalRound) {
+          const ans = await askQuestion(
+            rl,
+            `    ${C.cyan}${isEs ? '¿Continuar con 25 pasos más? [S/n]:' : 'Continue for 25 more steps? [Y/n]:'}${C.reset} `
+          );
+          const norm = ans.trim().toLowerCase();
+          if (norm === '' || /^s|si|sí|y|yes$/.test(norm)) {
+            stepLimit += 25;
+            printInfo(isEs ? `Continuando (nuevo límite: ${stepLimit} pasos)...` : `Continuing (new limit: ${stepLimit} steps)...`);
+          } else {
+            printWarn(
+              isEs
+                ? 'Tarea pausada. Escribe "continúa" cuando quieras retomarla.'
+                : 'Task paused. Type "continue" whenever you want to resume.'
+            );
+          }
+        }
+      }
     }
 
     persistSession();
@@ -525,7 +556,7 @@ export async function runApp(argv = []) {
 
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       console.log(`\n${C.bold}${C.indigo}── Goal · Ronda ${round}/${MAX_ROUNDS} (effort: max) ──${C.reset}`);
-      const output = await runAgentTurn(prompt, rl, 20, 'max');
+      const output = await runAgentTurn(prompt, rl, 25, 'max', true);
       if (typeof output === 'string' && output.includes('[GOAL_VERIFIED]')) {
         printSuccess(`GOAL verificado y completado en la ronda ${round}.`);
         return;
