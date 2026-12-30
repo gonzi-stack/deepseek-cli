@@ -41,13 +41,24 @@ function normalizeShellSegment(segment) {
     .toLowerCase();
 }
 
+const SHELL_WRAPPERS = new Set(['sudo', 'doas', 'env', 'command', 'nohup']);
+
 function isDangerousRmRoot(segment) {
   const tokens = normalizeShellSegment(segment).split(' ').filter(Boolean);
-  if (tokens.length === 0 || tokens[0] !== 'rm') return false;
+  let idx = 0;
+  // Saltar wrappers (sudo, env, command, doas, nohup) y asignaciones VAR=valor
+  while (idx < tokens.length) {
+    if (SHELL_WRAPPERS.has(tokens[idx]) || /^[a-z_][a-z0-9_]*=/.test(tokens[idx])) {
+      idx++;
+      continue;
+    }
+    break;
+  }
+  if (idx >= tokens.length || tokens[idx] !== 'rm') return false;
   let hasRecursive = false;
   let hasForce = false;
   const targets = [];
-  for (let i = 1; i < tokens.length; i++) {
+  for (let i = idx + 1; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok === '--recursive') { hasRecursive = true; continue; }
     if (tok === '--force') { hasForce = true; continue; }
@@ -64,7 +75,7 @@ function isDangerousRmRoot(segment) {
 function matchesDenyCommandRule(rulePattern, rawCommand) {
   const normRule = normalizeShellSegment(rulePattern);
   if (!normRule) return false;
-  const segments = String(rawCommand || '').split(/&&|\|\||[;|]/);
+  const segments = String(rawCommand || '').split(/&&|\|\||[;|\r\n]/);
   for (const seg of segments) {
     const normSeg = normalizeShellSegment(seg);
     if (!normSeg) continue;

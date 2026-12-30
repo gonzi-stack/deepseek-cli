@@ -419,8 +419,12 @@ export async function runApp(argv = []) {
             subSpinner.stop();
             state.subagentsCount += 1;
             if (subRes.usage) {
-              state.totalPromptTokens += subRes.usage.prompt_tokens || 0;
-              state.totalCacheHitTokens += subRes.usage.prompt_cache_hit_tokens || 0;
+              const pTok = subRes.usage.prompt_tokens || 0;
+              const hitTok = subRes.usage.prompt_cache_hit_tokens || 0;
+              const missTok = Math.max(0, subRes.usage.prompt_cache_miss_tokens ?? (pTok - hitTok));
+              state.totalPromptTokens += pTok;
+              state.totalCacheHitTokens += hitTok;
+              state.totalCacheMissTokens += missTok;
               state.totalCompletionTokens += subRes.usage.completion_tokens || 0;
               state.totalCostUsd += estimateCostUsd(cfg.model, subRes.usage);
             }
@@ -685,8 +689,11 @@ export async function runApp(argv = []) {
     state.messages = [{ role: 'system', content: buildSystemPrompt(cwd, cfg.permissions.mode, cfg.disabledSkills) }];
     state.totalPromptTokens = 0;
     state.totalCacheHitTokens = 0;
+    state.totalCacheMissTokens = 0;
     state.totalCompletionTokens = 0;
     state.totalSavedTokens = 0;
+    state.lastRequestTokensSaved = 0;
+    state.compactionSavedTokens = 0;
     state.compactionsCount = 0;
     state.subagentsCount = 0;
     state.totalCostUsd = 0;
@@ -712,8 +719,13 @@ export async function runApp(argv = []) {
     state.messages = loaded.messages || [{ role: 'system', content: buildSystemPrompt(cwd, cfg.permissions.mode, cfg.disabledSkills) }];
     state.totalPromptTokens = loaded.stats?.totalPromptTokens || 0;
     state.totalCacheHitTokens = loaded.stats?.totalCacheHitTokens || 0;
+    state.totalCacheMissTokens =
+      loaded.stats?.totalCacheMissTokens ??
+      Math.max(0, state.totalPromptTokens - state.totalCacheHitTokens);
     state.totalCompletionTokens = loaded.stats?.totalCompletionTokens || 0;
     state.totalSavedTokens = loaded.stats?.totalSavedTokens || 0;
+    state.lastRequestTokensSaved = loaded.stats?.lastRequestTokensSaved || 0;
+    state.compactionSavedTokens = loaded.stats?.compactionSavedTokens || 0;
     state.compactionsCount = loaded.stats?.compactionsCount || 0;
     state.totalCostUsd = loaded.stats?.totalCostUsd || 0;
 
